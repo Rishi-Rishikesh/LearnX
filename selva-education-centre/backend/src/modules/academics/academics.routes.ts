@@ -1,10 +1,11 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { UserRole } from '@prisma/client';
+import { ApprovalStatus, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../config/prisma';
 import { AppError, sendSuccess } from '../../utils/apiResponse';
 import { authenticate } from '../../middleware/authenticate';
 import {
+  assertGradeHasSubject,
   assertTeacherAssigned,
   authorizeRoles,
   getStudentRegisteredSubjectIds,
@@ -29,6 +30,8 @@ const subjectSchema = z.object({
   nameTa: z.string().trim().min(2).max(120),
   descriptionEn: z.string().optional(),
   descriptionTa: z.string().optional(),
+  icon: z.string().trim().max(60).optional().nullable(),
+  isActive: z.boolean().optional(),
 });
 
 const moduleSchema = z.object({
@@ -305,6 +308,7 @@ router.post(
     try {
       const body = req.body as z.infer<typeof moduleSchema>;
       await assertTeacherAssigned(req.user!, body.gradeId, body.subjectId);
+      await assertGradeHasSubject(body.gradeId, body.subjectId);
       const created = await prisma.learningModule.create({
         data: { ...body, createdByUserId: req.user!.id },
         include: { grade: true, subject: true },
@@ -328,6 +332,26 @@ router.patch(
       await assertTeacherAssigned(req.user!, existing.gradeId, existing.subjectId);
       const updated = await prisma.learningModule.update({ where: { id }, data: req.body });
       sendSuccess(res, updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/modules/:id/archive',
+  authorizeRoles(UserRole.ADMIN, UserRole.TEACHER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const existing = await prisma.learningModule.findUnique({ where: { id } });
+      if (!existing) throw new AppError(404, 'NOT_FOUND', 'Module not found');
+      await assertTeacherAssigned(req.user!, existing.gradeId, existing.subjectId);
+      const updated = await prisma.learningModule.update({
+        where: { id },
+        data: { isActive: false, archivedAt: new Date() },
+      });
+      sendSuccess(res, { archived: true, module: updated });
     } catch (err) {
       next(err);
     }
@@ -423,7 +447,14 @@ router.post(
     try {
       const body = req.body as z.infer<typeof topicSchema>;
       await assertTeacherAssigned(req.user!, body.gradeId, body.subjectId);
-      const created = await prisma.topic.create({ data: body });
+      await assertGradeHasSubject(body.gradeId, body.subjectId);
+      if (body.moduleId) {
+        const mod = await prisma.learningModule.findUnique({ where: { id: body.moduleId } });
+        if (!mod || !mod.isActive || mod.gradeId !== body.gradeId || mod.subjectId !== body.subjectId) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'moduleId must belong to the same grade and subject');
+        }
+      }
+      const created = await prisma.topic.create({ data: body, include: { module: true } });
       sendSuccess(res, created, 201);
     } catch (err) {
       next(err);
@@ -441,13 +472,192 @@ router.patch(
       const existing = await prisma.topic.findUnique({ where: { id } });
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Topic not found');
       await assertTeacherAssigned(req.user!, existing.gradeId, existing.subjectId);
-      const updated = await prisma.topic.update({ where: { id }, data: req.body });
+
+      const body = req.body as Partial<z.infer<typeof topicSchema>>;
+      const effectiveGradeId = body.gradeId ?? existing.gradeId;
+      const effectiveSubjectId = body.subjectId ?? existing.subjectId;
+      if (body.moduleId) {
+        const mod = await prisma.learningModule.findUnique({ where: { id: body.moduleId } });
+        if (!mod || !mod.isActive || mod.gradeId !== effectiveGradeId || mod.subjectId !== effectiveSubjectId) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'moduleId must belong to the same grade and subject');
+        }
+      }
+
+      const updated = await prisma.topic.update({ where: { id }, data: body, include: { module: true } });
       sendSuccess(res, updated);
     } catch (err) {
       next(err);
     }
   },
 );
+
+// --- Full Learning Hierarchy Tree: Subject -> Grade -> Module -> Topic -> Material ---
+router.get('/learning-tree', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const gradeId = typeof req.query.gradeId === 'string' ? req.query.gradeId : undefined;
+    const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+
+    let effectiveGradeId: string | undefined = gradeId;
+    let allowedPairs: Array<{ gradeId: string; subjectId: string }> | undefined;
+    let allowedSubjectIds: string[] | undefined;
+
+    if (req.user!.role === UserRole.STUDENT) {
+      if (gradeId && gradeId !== req.user!.studentGradeId) {
+        throw new AppError(403, 'FORBIDDEN', 'You do not have access to this grade');
+      }
+      effectiveGradeId = req.user!.studentGradeId;
+      const registeredSubjectIds = await getStudentRegisteredSubjectIds(req.user!);
+      if (subjectId && !registeredSubjectIds.includes(subjectId)) {
+        throw new AppError(403, 'FORBIDDEN', 'You are not registered for this subject');
+      }
+      allowedSubjectIds = subjectId ? [subjectId] : registeredSubjectIds;
+      if (allowedSubjectIds.length === 0) {
+        return sendSuccess(res, []);
+      }
+    } else if (req.user!.role === UserRole.TEACHER) {
+      const pairs = await getTeacherAssignedPairs(req.user!);
+      allowedPairs = pairs.filter((p) => (!gradeId || p.gradeId === gradeId) && (!subjectId || p.subjectId === subjectId));
+      if (allowedPairs.length === 0) {
+        if (gradeId || subjectId) {
+          throw new AppError(403, 'FORBIDDEN', 'You are not assigned to this grade and subject');
+        }
+        return sendSuccess(res, []);
+      }
+    }
+
+    const scopeWhere = allowedPairs
+      ? { OR: allowedPairs.map((p) => ({ gradeId: p.gradeId, subjectId: p.subjectId })) }
+      : {
+          ...(effectiveGradeId ? { gradeId: effectiveGradeId } : {}),
+          ...(allowedSubjectIds
+            ? { subjectId: { in: allowedSubjectIds } }
+            : subjectId
+              ? { subjectId }
+              : {}),
+        };
+
+    const materialVisibility =
+      req.user!.role === UserRole.STUDENT
+        ? { isPublished: true, approvalStatus: ApprovalStatus.APPROVED }
+        : {};
+
+    const [modules, topics, materials] = await Promise.all([
+      prisma.learningModule.findMany({
+        where: { isActive: true, ...scopeWhere },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          grade: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+          subject: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+        },
+      }),
+      prisma.topic.findMany({
+        where: { isActive: true, ...scopeWhere },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          grade: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+          subject: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+        },
+      }),
+      prisma.learningMaterial.findMany({
+        where: { isActive: true, ...materialVisibility, ...scopeWhere },
+        orderBy: [{ createdAt: 'desc' }],
+        include: {
+          grade: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+          subject: { select: { id: true, code: true, nameEn: true, nameTa: true } },
+          files: true,
+          bookmarks: req.user!.studentId ? { where: { studentId: req.user!.studentId }, select: { id: true } } : false,
+        },
+      }),
+    ]);
+
+    type GroupKey = string;
+    const groups = new Map<
+      GroupKey,
+      {
+        subject: { id: string; code: string; nameEn: string; nameTa: string };
+        grade: { id: string; code: string; nameEn: string; nameTa: string };
+        modules: Array<Record<string, unknown>>;
+        ungroupedTopics: Array<Record<string, unknown>>;
+        ungroupedMaterials: typeof materials;
+      }
+    >();
+
+    const ensureGroup = (
+      grade: { id: string; code: string; nameEn: string; nameTa: string },
+      subject: { id: string; code: string; nameEn: string; nameTa: string },
+    ) => {
+      const key = `${subject.id}::${grade.id}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { subject, grade, modules: [], ungroupedTopics: [], ungroupedMaterials: [] };
+        groups.set(key, group);
+      }
+      return group;
+    };
+
+    const topicsByModule = new Map<string, typeof topics>();
+    const ungroupedTopicsByGroup = new Map<string, typeof topics>();
+    for (const topic of topics) {
+      ensureGroup(topic.grade, topic.subject);
+      if (topic.moduleId) {
+        const list = topicsByModule.get(topic.moduleId) ?? [];
+        list.push(topic);
+        topicsByModule.set(topic.moduleId, list);
+      } else {
+        const gk = `${topic.subject.id}::${topic.grade.id}`;
+        const list = ungroupedTopicsByGroup.get(gk) ?? [];
+        list.push(topic);
+        ungroupedTopicsByGroup.set(gk, list);
+      }
+    }
+
+    const materialsByTopic = new Map<string, typeof materials>();
+    const materialsByModule = new Map<string, typeof materials>();
+    const ungroupedMaterialsByGroup = new Map<string, typeof materials>();
+    for (const mat of materials) {
+      ensureGroup(mat.grade, mat.subject);
+      if (mat.topicId) {
+        const list = materialsByTopic.get(mat.topicId) ?? [];
+        list.push(mat);
+        materialsByTopic.set(mat.topicId, list);
+      } else if (mat.moduleId) {
+        const list = materialsByModule.get(mat.moduleId) ?? [];
+        list.push(mat);
+        materialsByModule.set(mat.moduleId, list);
+      } else {
+        const gk = `${mat.subject.id}::${mat.grade.id}`;
+        const list = ungroupedMaterialsByGroup.get(gk) ?? [];
+        list.push(mat);
+        ungroupedMaterialsByGroup.set(gk, list);
+      }
+    }
+
+    for (const mod of modules) {
+      const group = ensureGroup(mod.grade, mod.subject);
+      const modTopics = (topicsByModule.get(mod.id) ?? []).map((t) => ({
+        ...t,
+        materials: materialsByTopic.get(t.id) ?? [],
+      }));
+      group.modules.push({
+        ...mod,
+        topics: modTopics,
+        materials: materialsByModule.get(mod.id) ?? [],
+      });
+    }
+
+    for (const [gk, group] of groups.entries()) {
+      group.ungroupedTopics = (ungroupedTopicsByGroup.get(gk) ?? []).map((t) => ({
+        ...t,
+        materials: materialsByTopic.get(t.id) ?? [],
+      }));
+      group.ungroupedMaterials = ungroupedMaterialsByGroup.get(gk) ?? [];
+    }
+
+    sendSuccess(res, Array.from(groups.values()));
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.delete(
   '/topics/:id',
