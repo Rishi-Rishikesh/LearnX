@@ -17,6 +17,8 @@
     "offlineReady": "Saved Offline",
     "downloadPdf": "Download PDF",
     "viewPdf": "Open PDF",
+    "openFile": "Open File",
+    "downloadFile": "Download",
     "watchVideo": "Watch Video",
     "bookmark": "Bookmark",
     "bookmarked": "Saved",
@@ -38,6 +40,9 @@
     "dashboard": "Home",
     "learn": "Learn",
     "exams": "Exams",
+    "assessments": "Assess",
+    "timetable": "Timetable",
+    "notifications": "Alerts",
     "academics": "Academic",
     "settings": "Settings",
     "classes": "Classes",
@@ -46,6 +51,14 @@
     "users": "Users",
     "approvals": "Approvals",
     "operations": "Manage"
+  },
+  "assessments": {
+    "title": "Assessments",
+    "all": "All",
+    "mcq": "MCQs",
+    "assignments": "Assignments",
+    "exams": "Exams",
+    "pendingRelease": "Results awaiting release"
   },
   "student": {
     "pendingAssignments": "Pending Assignments",
