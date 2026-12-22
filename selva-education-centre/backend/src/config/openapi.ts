@@ -297,7 +297,7 @@ export function buildOpenApiDocument() {
   });
 
   // Operations modules
-  const opsEndpoints: Array<{ method: 'get' | 'post' | 'patch' | 'delete'; path: string; tag: string; summary: string }> = [
+  const opsEndpoints: Array<{ method: 'get' | 'post' | 'put' | 'patch' | 'delete'; path: string; tag: string; summary: string }> = [
     { method: 'get', path: '/api/v1/student/dashboard', tag: 'Reports', summary: 'Student dashboard summary' },
     { method: 'get', path: '/api/v1/progress/student/{studentId}', tag: 'Reports', summary: 'Student progress summary' },
     { method: 'get', path: '/api/v1/attendance', tag: 'Attendance', summary: 'List attendance records' },
