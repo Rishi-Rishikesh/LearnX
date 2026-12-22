@@ -17,7 +17,10 @@ import academicsRoutes from './modules/academics/academics.routes';
 import contentRoutes from './modules/content/content.routes';
 import assignmentsRoutes from './modules/assignments/assignments.routes';
 import examsRoutes from './modules/exams/exams.routes';
+import assessmentsRoutes from './modules/assessments/assessments.routes';
 import filesRoutes from './modules/storage/files.routes';
+import reportsRoutes from './modules/reports/reports.routes';
+import profileRoutes from './modules/profile/profile.routes';
 import operationsRoutes from './modules/operations/operations.routes';
 
 export function createApp() {
@@ -77,7 +80,10 @@ export function createApp() {
   app.use('/api/v1/content', contentRoutes);
   app.use('/api/v1/assignments', assignmentsRoutes);
   app.use('/api/v1/exams', examsRoutes);
+  app.use('/api/v1/assessments', assessmentsRoutes);
   app.use('/api/v1/files', filesRoutes);
+  app.use('/api/v1/reports', reportsRoutes);
+  app.use('/api/v1/profile', profileRoutes);
   app.use('/api/v1', operationsRoutes);
 
   app.use((_req, _res, next) => {

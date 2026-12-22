@@ -106,6 +106,52 @@ enum AssessmentCategory {
 enum AssessmentEntityType {
   EXAMINATION
   ASSIGNMENT
+  LESSON
+}
+
+enum LessonDifficulty {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum LessonPublishStatus {
+  DRAFT
+  SUBMITTED_FOR_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum LessonSectionType {
+  INTRODUCTION
+  OBJECTIVES
+  EXPLANATION
+  DEFINITION
+  FORMULA
+  WORKED_EXAMPLE
+  STEP_SOLUTION
+  DIAGRAM
+  EXPERIMENT
+  OBSERVATION
+  APPLICATION
+  SUMMARY
+  PRACTICE
+}
+
+enum AssessmentCoverageType {
+  SINGLE_LESSON
+  MULTI_LESSON
+  CHAPTER
+  UNIT
+  SUBJECT_WIDE
+}
+
+enum AssessmentVisibilityScope {
+  LESSON_ONLY
+  GLOBAL_ONLY
+  BOTH
 }
 
 enum ApprovalPolicyMode {
@@ -362,6 +408,8 @@ model User {
   uploadedObjects     StoredObject[] @relation("UploadedObjects")
   initiatedMultipartUploads MultipartUploadSession[] @relation("InitiatedMultipartUploads")
   assessmentApprovalLogs AssessmentApprovalLog[] @relation("ApprovalLogActor")
+  createdLessons      Lesson[] @relation("LessonCreator")
+  lessonRevisionLogs  LessonRevisionLog[] @relation("LessonRevisionActor")
 
   @@index([role, isActive])
   @@map("users")
@@ -421,6 +469,8 @@ model Grade {
   calendarEvents     CalendarEvent[]
   announcements      Announcement[]
   importedDocuments  ImportedDocument[]
+  syllabi            Syllabus[]
+  lessons            Lesson[]
 
   @@map("grades")
 }
@@ -447,6 +497,8 @@ model Subject {
   timetableEntries   TimetableEntry[]
   announcements      Announcement[]
   importedDocuments  ImportedDocument[]
+  syllabi            Syllabus[]
+  lessons            Lesson[]
 
   @@map("subjects")
 }
@@ -484,6 +536,8 @@ model Topic {
   assignments       Assignment[]
   questions         Question[]
   importedDocuments ImportedDocument[]
+  lessons           Lesson[]
+  questionLessonLinks QuestionLessonLink[]
 
   @@index([gradeId, subjectId, sortOrder])
   @@index([moduleId, sortOrder])
@@ -515,6 +569,8 @@ model Student {
   enrollmentHistory     StudentEnrollmentHistory[]
   examExtensionRequests ExamExtensionRequest[]
   assignmentExtensions  AssignmentExtension[]
+  lessonProgress        StudentLessonProgress[]
+  lessonBookmarks       LessonBookmark[]
 
   @@index([gradeId])
   @@map("students")
@@ -665,8 +721,10 @@ model Assignment {
   maxMarks            Decimal            @default(100) @db.Decimal(6, 2)
   dueDate             DateTime
   isPublished                Boolean                @default(false)
-  category                   AssessmentCategory     @default(ASSIGNMENT)
-  workCategory               AssignmentWorkCategory @default(HOMEWORK)
+  category                   AssessmentCategory        @default(ASSIGNMENT)
+  coverageType               AssessmentCoverageType    @default(SUBJECT_WIDE)
+  visibilityScope            AssessmentVisibilityScope @default(BOTH)
+  workCategory               AssignmentWorkCategory    @default(HOMEWORK)
   customCategory             String?                @db.VarChar(60)
   isGraded                   Boolean                @default(true)
   allowLateSubmission        Boolean                @default(true)
@@ -700,6 +758,9 @@ model Assignment {
   attachments      AssignmentAttachment[]
   parts            AssignmentPart[]
   extensions       AssignmentExtension[]
+  lessonLinks      AssignmentLessonLink[]
+  chapterLinks     AssignmentChapterLink[]
+  unitLinks        AssignmentUnitLink[]
 
   @@index([gradeId, subjectId, dueDate])
   @@map("assignments")
@@ -779,6 +840,7 @@ model Question {
   reviewLogs       QuestionReviewLog[]
   examQuestions    ExamQuestion[]
   studentAnswers   StudentAnswer[]
+  lessonLinks      QuestionLessonLink[]
 
   @@index([gradeId, subjectId, topicId, questionType])
   @@index([reviewStatus, answerVerified])
@@ -812,9 +874,11 @@ model Examination {
   resultsPublished   Boolean            @default(true)
   resultsPublishedAt DateTime?
   academicTermId      String?
-  isPublished               Boolean            @default(false)
-  category                  AssessmentCategory @default(EXAMINATION)
-  customCategory            String?            @db.VarChar(60)
+  isPublished               Boolean                   @default(false)
+  category                  AssessmentCategory        @default(EXAMINATION)
+  coverageType              AssessmentCoverageType    @default(SUBJECT_WIDE)
+  visibilityScope           AssessmentVisibilityScope @default(BOTH)
+  customCategory            String?                   @db.VarChar(60)
   instructions              String?            @db.Text
   defaultMarkPerQuestion    Decimal?           @db.Decimal(5, 2)
   resultReleaseMode         ResultReleaseMode  @default(IMMEDIATE)
@@ -847,6 +911,9 @@ model Examination {
   approvalLogs      AssessmentApprovalLog[] @relation("ExamApprovalLogs")
   attempts          ExamAttempt[]
   extensionRequests ExamExtensionRequest[]
+  lessonLinks       ExamLessonLink[]
+  chapterLinks      ExamChapterLink[]
+  unitLinks         ExamUnitLink[]
 
   @@index([gradeId, subjectId, isPublished, startTime])
   @@map("examinations")
@@ -1574,4 +1641,303 @@ model AssignmentExtension {
 
   @@index([assignmentId, studentId])
   @@map("assignment_extensions")
+}
+
+// =========================================================================
+// SYLLABUS, UNIT, CHAPTER, LESSON & ASSESSMENT COVERAGE MODELS (PHASE L1)
+// =========================================================================
+
+model Syllabus {
+  id           String    @id @default(cuid())
+  gradeId      String
+  subjectId    String
+  versionLabel String    @default("v1") @db.VarChar(40)
+  titleEn      String    @db.VarChar(200)
+  titleTa      String    @db.VarChar(260)
+  description  String?   @db.Text
+  isActive     Boolean   @default(true)
+  archivedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  grade   Grade          @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject Subject        @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  units   SyllabusUnit[]
+  lessons Lesson[]
+
+  @@index([gradeId, subjectId, isActive])
+  @@map("syllabi")
+}
+
+model SyllabusUnit {
+  id         String    @id @default(cuid())
+  syllabusId String
+  titleEn    String    @db.VarChar(200)
+  titleTa    String    @db.VarChar(260)
+  sortOrder  Int       @default(0)
+  isActive   Boolean   @default(true)
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  syllabus        Syllabus             @relation(fields: [syllabusId], references: [id], onDelete: Restrict)
+  chapters        SyllabusChapter[]
+  lessons         Lesson[]
+  assignmentLinks AssignmentUnitLink[]
+  examLinks       ExamUnitLink[]
+
+  @@index([syllabusId, sortOrder])
+  @@map("syllabus_units")
+}
+
+model SyllabusChapter {
+  id         String    @id @default(cuid())
+  unitId     String
+  titleEn    String    @db.VarChar(200)
+  titleTa    String    @db.VarChar(260)
+  sortOrder  Int       @default(0)
+  isActive   Boolean   @default(true)
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  unit            SyllabusUnit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  lessons         Lesson[]
+  assignmentLinks AssignmentChapterLink[]
+  examLinks       ExamChapterLink[]
+
+  @@index([unitId, sortOrder])
+  @@map("syllabus_chapters")
+}
+
+model Lesson {
+  id                String              @id @default(cuid())
+  gradeId           String
+  subjectId         String
+  syllabusId        String
+  unitId            String
+  chapterId         String
+  topicId           String?
+  createdByUserId   String
+  titleEn           String              @db.VarChar(220)
+  titleTa           String              @db.VarChar(280)
+  descriptionEn     String?             @db.Text
+  descriptionTa     String?             @db.Text
+  objectivesJson    Json?
+  outcomesJson      Json?
+  prerequisitesText String?             @db.Text
+  estimatedMinutes  Int                 @default(30)
+  sortOrder         Int                 @default(0)
+  difficulty        LessonDifficulty    @default(BEGINNER)
+  status            LessonPublishStatus @default(DRAFT)
+  isPublished       Boolean             @default(false)
+  version           Int                 @default(1)
+  reviewComment     String?             @db.Text
+  reviewedByUserId  String?
+  reviewedAt        DateTime?
+  archivedAt        DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  grade           Grade                   @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject         Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  syllabus        Syllabus                @relation(fields: [syllabusId], references: [id], onDelete: Restrict)
+  unit            SyllabusUnit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  chapter         SyllabusChapter         @relation(fields: [chapterId], references: [id], onDelete: Restrict)
+  topic           Topic?                  @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  createdBy       User                    @relation("LessonCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  sections        LessonSection[]
+  resources       LessonResource[]
+  revisionLogs    LessonRevisionLog[]
+  studentProgress StudentLessonProgress[]
+  bookmarks       LessonBookmark[]
+  assignmentLinks AssignmentLessonLink[]
+  examLinks       ExamLessonLink[]
+  questionLinks   QuestionLessonLink[]
+
+  @@index([gradeId, subjectId, isPublished, sortOrder])
+  @@index([chapterId, sortOrder])
+  @@index([unitId, sortOrder])
+  @@index([syllabusId])
+  @@map("lessons")
+}
+
+model LessonSection {
+  id                    String            @id @default(cuid())
+  lessonId              String
+  sectionType           LessonSectionType @default(EXPLANATION)
+  title                 String            @db.VarChar(220)
+  content               String            @db.LongText
+  mathOrScienceMetaJson Json?
+  diagramUrl            String?           @db.VarChar(512)
+  diagramPublicId       String?           @db.VarChar(255)
+  sortOrder             Int               @default(0)
+  isPractice            Boolean           @default(false)
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@index([lessonId, sortOrder])
+  @@map("lesson_sections")
+}
+
+model LessonResource {
+  id                 String   @id @default(cuid())
+  lessonId           String
+  storageProvider    String   @db.VarChar(24)
+  storedObjectId     String?
+  cloudinaryUrl      String?  @db.VarChar(512)
+  cloudinaryPublicId String?  @db.VarChar(255)
+  externalUrl        String?  @db.VarChar(512)
+  fileName           String   @db.VarChar(255)
+  mimeType           String   @db.VarChar(140)
+  sizeBytes          BigInt?
+  resourceType       String   @default("DOCUMENT") @db.VarChar(40)
+  sortOrder          Int      @default(0)
+  createdAt          DateTime @default(now())
+
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@index([lessonId, sortOrder])
+  @@map("lesson_resources")
+}
+
+model LessonRevisionLog {
+  id           String               @id @default(cuid())
+  lessonId     String
+  version      Int                  @default(1)
+  fromStatus   LessonPublishStatus?
+  toStatus     LessonPublishStatus
+  actorUserId  String
+  actorRole    UserRole
+  comment      String?              @db.Text
+  snapshotJson Json?
+  createdAt    DateTime             @default(now())
+
+  lesson Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  actor  User   @relation("LessonRevisionActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([lessonId, createdAt])
+  @@map("lesson_revision_logs")
+}
+
+model StudentLessonProgress {
+  id                      String    @id @default(cuid())
+  studentId               String
+  lessonId                String
+  startedAt               DateTime  @default(now())
+  lastSectionId           String?
+  completedSectionIdsJson Json?
+  practiceCompleted       Boolean   @default(false)
+  completedAt             DateTime?
+  updatedAt               DateTime  @updatedAt
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  lesson  Lesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, lessonId])
+  @@index([lessonId])
+  @@map("student_lesson_progress")
+}
+
+model LessonBookmark {
+  id        String   @id @default(cuid())
+  studentId String
+  lessonId  String
+  createdAt DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  lesson  Lesson  @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, lessonId])
+  @@map("lesson_bookmarks")
+}
+
+model AssignmentLessonLink {
+  assignmentId String
+  lessonId     String
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  lesson     Lesson     @relation(fields: [lessonId], references: [id], onDelete: Restrict)
+
+  @@id([assignmentId, lessonId])
+  @@index([lessonId])
+  @@map("assignment_lesson_links")
+}
+
+model AssignmentChapterLink {
+  assignmentId String
+  chapterId    String
+
+  assignment Assignment      @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  chapter    SyllabusChapter @relation(fields: [chapterId], references: [id], onDelete: Restrict)
+
+  @@id([assignmentId, chapterId])
+  @@index([chapterId])
+  @@map("assignment_chapter_links")
+}
+
+model AssignmentUnitLink {
+  assignmentId String
+  unitId       String
+
+  assignment Assignment   @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  unit       SyllabusUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@id([assignmentId, unitId])
+  @@index([unitId])
+  @@map("assignment_unit_links")
+}
+
+model ExamLessonLink {
+  examinationId String
+  lessonId      String
+
+  examination Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  lesson      Lesson      @relation(fields: [lessonId], references: [id], onDelete: Restrict)
+
+  @@id([examinationId, lessonId])
+  @@index([lessonId])
+  @@map("exam_lesson_links")
+}
+
+model ExamChapterLink {
+  examinationId String
+  chapterId     String
+
+  examination Examination     @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  chapter     SyllabusChapter @relation(fields: [chapterId], references: [id], onDelete: Restrict)
+
+  @@id([examinationId, chapterId])
+  @@index([chapterId])
+  @@map("exam_chapter_links")
+}
+
+model ExamUnitLink {
+  examinationId String
+  unitId        String
+
+  examination Examination  @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  unit        SyllabusUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@id([examinationId, unitId])
+  @@index([unitId])
+  @@map("exam_unit_links")
+}
+
+model QuestionLessonLink {
+  id         String  @id @default(cuid())
+  questionId String
+  lessonId   String
+  topicId    String?
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  lesson   Lesson   @relation(fields: [lessonId], references: [id], onDelete: Restrict)
+  topic    Topic?   @relation(fields: [topicId], references: [id], onDelete: SetNull)
+
+  @@unique([questionId, lessonId])
+  @@index([lessonId])
+  @@index([topicId])
+  @@map("question_lesson_links")
 }
