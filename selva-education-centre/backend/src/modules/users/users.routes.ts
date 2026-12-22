@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { AppLanguage, Prisma, UserRole } from '@prisma/client';
+import { AppLanguage, Prisma, UserAccountStatus, UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../config/prisma';
 import { AppError, sendSuccess } from '../../utils/apiResponse';
@@ -421,28 +421,123 @@ router.patch(
 router.patch(
   '/students/:id/status',
   authorizeRoles(UserRole.ADMIN),
-  validateBody(statusSchema),
+  validateBody(
+    z.object({
+      isActive: z.boolean().optional(),
+      accountStatus: z.nativeEnum(UserAccountStatus).optional(),
+    }),
+  ),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const { isActive } = req.body as z.infer<typeof statusSchema>;
+      const body = req.body as { isActive?: boolean; accountStatus?: UserAccountStatus };
       const student = await prisma.student.findUnique({ where: { id } });
       if (!student) throw new AppError(404, 'NOT_FOUND', 'Student not found');
 
-      await prisma.user.update({ where: { id: student.userId }, data: { isActive } });
+      const nextStatus: UserAccountStatus =
+        body.accountStatus ?? (body.isActive === false ? UserAccountStatus.INACTIVE : UserAccountStatus.ACTIVE);
+      const nextIsActive = nextStatus === UserAccountStatus.ACTIVE;
+
+      await prisma.user.update({
+        where: { id: student.userId },
+        data: { isActive: nextIsActive, accountStatus: nextStatus },
+      });
       await recordAuditLog({
         actorUserId: req.user!.id,
-        action: isActive ? 'STUDENT_ACTIVATED' : 'STUDENT_DEACTIVATED',
+        action:
+          nextStatus === UserAccountStatus.SUSPENDED
+            ? 'STUDENT_SUSPENDED'
+            : nextIsActive
+              ? 'STUDENT_ACTIVATED'
+              : 'STUDENT_DEACTIVATED',
         entityType: 'Student',
         entityId: id,
+        details: { accountStatus: nextStatus },
         ipAddress: req.ip,
       });
-      sendSuccess(res, { id, isActive });
+      sendSuccess(res, { id, isActive: nextIsActive, accountStatus: nextStatus });
     } catch (err) {
       next(err);
     }
   },
 );
+
+router.post(
+  '/students/promote',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(
+    z.object({
+      studentIds: z.array(z.string().min(1)).min(1).max(200),
+      toGradeId: z.string().min(1),
+      academicYearId: z.string().optional().nullable(),
+      notes: z.string().max(255).optional(),
+    }),
+  ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { studentIds, toGradeId, academicYearId, notes } = req.body as {
+        studentIds: string[];
+        toGradeId: string;
+        academicYearId?: string | null;
+        notes?: string;
+      };
+      const targetGrade = await prisma.grade.findUnique({ where: { id: toGradeId } });
+      if (!targetGrade) throw new AppError(404, 'NOT_FOUND', 'Target grade not found');
+
+      const students = await prisma.student.findMany({ where: { id: { in: studentIds } } });
+      if (students.length === 0) throw new AppError(404, 'NOT_FOUND', 'No matching students found');
+
+      await prisma.$transaction(async (tx) => {
+        for (const st of students) {
+          if (st.gradeId === toGradeId) continue;
+          await tx.studentEnrollmentHistory.create({
+            data: {
+              studentId: st.id,
+              fromGradeId: st.gradeId,
+              toGradeId,
+              academicYearId: academicYearId ?? null,
+              promotedByUserId: req.user!.id,
+              notes: notes ?? null,
+            },
+          });
+          await tx.student.update({
+            where: { id: st.id },
+            data: { gradeId: toGradeId },
+          });
+        }
+      });
+
+      await recordAuditLog({
+        actorUserId: req.user!.id,
+        action: 'STUDENTS_PROMOTED',
+        entityType: 'Grade',
+        entityId: toGradeId,
+        details: { studentIds, count: students.length, academicYearId },
+        ipAddress: req.ip,
+      });
+
+      sendSuccess(res, { promotedCount: students.length, toGradeId, toGradeName: targetGrade.nameEn });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get('/students/:id/enrollment-history', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (req.user!.role === UserRole.STUDENT && req.user!.studentId !== id) {
+      throw new AppError(403, 'FORBIDDEN', 'You can only view your own enrollment history');
+    }
+    const history = await prisma.studentEnrollmentHistory.findMany({
+      where: { studentId: id },
+      orderBy: { promotedAt: 'desc' },
+    });
+    sendSuccess(res, history);
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.post(
   '/students/:id/reset-password',

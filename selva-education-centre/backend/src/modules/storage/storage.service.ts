@@ -8,12 +8,43 @@ import { deleteStoredFile, ensureUploadRoot, resolveSafeFilePath } from '../../c
 import { AppError } from '../../utils/apiResponse';
 import { buildSafeStorageKey, validateFileMetadata, verifyFileMagicBytes } from './filePolicy';
 import {
+  b2AbortMultipartUpload,
+  b2DeleteObject,
+  b2PresignDownloadUrl,
+  b2UploadStream,
+  isB2DriverEnabled,
+} from './b2Client';
+import {
   isR2DriverEnabled,
   r2AbortMultipartUpload,
   r2DeleteObject,
   r2PresignDownloadUrl,
   r2PutObject,
 } from './r2S3Client';
+
+export function isCloudStorageEnabled(): boolean {
+  return isB2DriverEnabled() || isR2DriverEnabled();
+}
+
+export function getActiveStorageDriverName(): 'b2' | 'r2' | 's3' | 'local' {
+  if (isB2DriverEnabled()) return 'b2';
+  if (env.STORAGE_DRIVER === 'r2') return 'r2';
+  if (env.STORAGE_DRIVER === 's3') return 's3';
+  return 'local';
+}
+
+export function getActiveMultipartThresholdBytes(): number {
+  const mb = isB2DriverEnabled() ? env.B2_MULTIPART_THRESHOLD_MB : env.MULTIPART_THRESHOLD_MB;
+  return mb * 1024 * 1024;
+}
+
+export function getActiveSignedUrlTtlSeconds(): number {
+  return isB2DriverEnabled() ? env.B2_SIGNED_URL_TTL_SECONDS : env.R2_SIGNED_URL_TTL_SECONDS;
+}
+
+export function getActiveMaxFileSizeMb(): number {
+  return isB2DriverEnabled() ? env.B2_MAX_FILE_SIZE_MB : env.MAX_UPLOAD_SIZE_MB;
+}
 
 export function computeMultipartPlan(totalSizeBytes: number): { partSizeBytes: number; totalParts: number } {
   const minPartSize = 5 * 1024 * 1024;
@@ -108,6 +139,9 @@ export async function storeUploadedFile(opts: {
   uploadedByUserId: string;
   gradeId?: string | null;
   subjectId?: string | null;
+  moduleId?: string | null;
+  topicId?: string | null;
+  visibility?: string;
 }) {
   const meta = validateFileMetadata({
     originalName: opts.originalName,
@@ -125,11 +159,20 @@ export async function storeUploadedFile(opts: {
   verifyFileMagicBytes(header, meta.extension);
 
   const storageKey = buildSafeStorageKey(opts.scope, meta.extension, opts.gradeId);
-  const useR2 = isR2DriverEnabled();
+  const driver = getActiveStorageDriverName();
   let etag: string | null = null;
   let bucket: string | null = null;
 
-  if (useR2) {
+  if (driver === 'b2') {
+    const body = opts.buffer ?? fs.createReadStream(opts.filePath!);
+    const upRes = await b2UploadStream({
+      storageKey,
+      body,
+      contentType: meta.mimeType,
+    });
+    etag = upRes.etag;
+    bucket = upRes.bucket;
+  } else if (driver === 'r2' || driver === 's3') {
     const payload = opts.buffer ?? (await fs.promises.readFile(opts.filePath!));
     const putRes = await r2PutObject(storageKey, payload, meta.mimeType);
     etag = putRes.etag;
@@ -151,7 +194,7 @@ export async function storeUploadedFile(opts: {
 
   const storedObject = await prisma.storedObject.create({
     data: {
-      driver: useR2 ? env.STORAGE_DRIVER : 'local',
+      driver,
       bucket,
       storageKey,
       originalName: meta.sanitizedName,
@@ -163,13 +206,16 @@ export async function storeUploadedFile(opts: {
       uploadedByUserId: opts.uploadedByUserId,
       gradeId: opts.gradeId ?? null,
       subjectId: opts.subjectId ?? null,
+      moduleId: opts.moduleId ?? null,
+      topicId: opts.topicId ?? null,
+      visibility: opts.visibility ?? 'PRIVATE',
     },
   });
 
   return { storedObject, materialFileType: meta.materialFileType };
 }
 
-export function getAuthorizedDownloadUrl(
+export async function getAuthorizedDownloadUrl(
   reqBaseUrl: string,
   storedObject: {
     id: string;
@@ -180,8 +226,17 @@ export function getAuthorizedDownloadUrl(
     sizeBytes: bigint | number;
   },
   disposition: 'inline' | 'attachment' = 'attachment',
-): { url: string; expiresInSeconds: number } {
-  const expiresInSeconds = env.R2_SIGNED_URL_TTL_SECONDS;
+): Promise<{ url: string; expiresInSeconds: number }> {
+  const expiresInSeconds = getActiveSignedUrlTtlSeconds();
+  if (storedObject.driver === 'b2') {
+    const url = await b2PresignDownloadUrl(storedObject.storageKey, {
+      originalName: storedObject.originalName,
+      mimeType: storedObject.mimeType,
+      disposition,
+      expiresInSeconds,
+    });
+    return { url, expiresInSeconds };
+  }
   if (storedObject.driver === 'r2' || storedObject.driver === 's3') {
     const url = r2PresignDownloadUrl(storedObject.storageKey, {
       originalName: storedObject.originalName,
@@ -215,7 +270,9 @@ export async function deleteStoredObject(
   if (storedObjectId) {
     const obj = await prisma.storedObject.findUnique({ where: { id: storedObjectId } });
     if (obj) {
-      if (obj.driver === 'r2' || obj.driver === 's3') {
+      if (obj.driver === 'b2') {
+        await b2DeleteObject(obj.storageKey).catch(() => {});
+      } else if (obj.driver === 'r2' || obj.driver === 's3') {
         await r2DeleteObject(obj.storageKey).catch(() => {});
       } else {
         await deleteStoredFile(obj.storageKey);
@@ -225,7 +282,9 @@ export async function deleteStoredObject(
     }
   }
   if (legacyStorageKey) {
-    if (isR2DriverEnabled()) {
+    if (isB2DriverEnabled()) {
+      await b2DeleteObject(legacyStorageKey).catch(() => {});
+    } else if (isR2DriverEnabled()) {
       await r2DeleteObject(legacyStorageKey).catch(() => {});
     } else {
       await deleteStoredFile(legacyStorageKey);
@@ -244,8 +303,12 @@ export async function cleanupExpiredMultipartSessions(): Promise<{ abortedCount:
   let abortedCount = 0;
   for (const session of expired) {
     try {
-      if (isR2DriverEnabled() && session.bucket !== 'local') {
-        await r2AbortMultipartUpload(session.storageKey, session.uploadId).catch(() => {});
+      if (session.bucket !== 'local') {
+        if (isB2DriverEnabled()) {
+          await b2AbortMultipartUpload(session.storageKey, session.uploadId).catch(() => {});
+        } else if (isR2DriverEnabled()) {
+          await r2AbortMultipartUpload(session.storageKey, session.uploadId).catch(() => {});
+        }
       } else {
         await removeLocalMultipartDir(session.id);
       }
