@@ -13,6 +13,12 @@ enum UserRole {
   ADMIN
 }
 
+enum UserAccountStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
 enum AppLanguage {
   EN
   TA
@@ -68,6 +74,76 @@ enum QuestionType {
   MCQ
   MULTI_SELECT
   SHORT_ANSWER
+  STRUCTURED
+  ESSAY
+}
+
+enum AssessmentStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  REVISION_REQUIRED
+  PUBLISHED
+  CLOSED
+  ARCHIVED
+}
+
+enum AssessmentCategory {
+  ASSIGNMENT
+  EXAMINATION
+  MCQ_TEST
+  SHORT_ANSWER
+  STRUCTURED
+  ESSAY
+  MODEL_PAPER
+  PAST_PAPER
+  PRACTICE_PAPER
+  WORD_PAPER
+  PDF_PAPER
+}
+
+enum AssessmentEntityType {
+  EXAMINATION
+  ASSIGNMENT
+}
+
+enum ApprovalPolicyMode {
+  DIRECT_PUBLISH
+  OPTIONAL_APPROVAL
+  MANDATORY_ADMIN_APPROVAL
+}
+
+enum ResultReleaseMode {
+  IMMEDIATE
+  DELAYED
+  SCHEDULED_AT
+  AFTER_ADMIN_APPROVAL
+}
+
+enum ExtensionRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AssignmentWorkCategory {
+  HOMEWORK
+  WRITTEN_WORK
+  WORKSHEET
+  PRACTICAL
+  PROJECT
+  RESEARCH
+  CUSTOM
+}
+
+enum PartSubmissionStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  SUBMITTED
+  NEEDS_CORRECTION
+  ACCEPTED
+  GRADED
 }
 
 enum QuestionReviewStatus {
@@ -212,6 +288,7 @@ enum StorageScope {
   MATERIAL
   ASSIGNMENT_ATTACHMENT
   ASSIGNMENT_SUBMISSION
+  EXAM_DOCUMENT
   QUESTION_DIAGRAM
   AVATAR
 }
@@ -245,10 +322,13 @@ model User {
   email             String?     @unique @db.VarChar(160)
   passwordHash      String      @db.VarChar(255)
   fullName          String      @db.VarChar(120)
-  phone             String?     @db.VarChar(30)
-  avatarKey         String?     @db.VarChar(255)
-  role              UserRole
+  phone                String?     @db.VarChar(30)
+  avatarKey            String?     @db.VarChar(255)
+  profileImageUrl      String?     @db.VarChar(512)
+  profileImagePublicId String?     @db.VarChar(255)
+  role                 UserRole
   preferredLanguage AppLanguage @default(EN)
+  accountStatus     UserAccountStatus @default(ACTIVE)
   isActive          Boolean     @default(true)
   failedLoginCount  Int         @default(0)
   lockedUntil       DateTime?
@@ -281,6 +361,7 @@ model User {
   createdModules      LearningModule[] @relation("ModuleCreator")
   uploadedObjects     StoredObject[] @relation("UploadedObjects")
   initiatedMultipartUploads MultipartUploadSession[] @relation("InitiatedMultipartUploads")
+  assessmentApprovalLogs AssessmentApprovalLog[] @relation("ApprovalLogActor")
 
   @@index([role, isActive])
   @@map("users")
@@ -351,6 +432,7 @@ model Subject {
   nameTa        String  @db.VarChar(120)
   descriptionEn String? @db.Text
   descriptionTa String? @db.Text
+  icon          String? @db.VarChar(60)
   isActive      Boolean @default(true)
 
   gradeSubjects      GradeSubject[]
@@ -430,6 +512,9 @@ model Student {
   examAttempts          ExamAttempt[]
   attendanceRecords     AttendanceRecord[]
   feeRecords            FeeRecord[]
+  enrollmentHistory     StudentEnrollmentHistory[]
+  examExtensionRequests ExamExtensionRequest[]
+  assignmentExtensions  AssignmentExtension[]
 
   @@index([gradeId])
   @@map("students")
@@ -507,6 +592,7 @@ model LearningMaterial {
   publishedAt      DateTime?
   isPublished      Boolean          @default(true)
   isActive         Boolean          @default(true)
+  archivedAt       DateTime?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
 
@@ -576,20 +662,44 @@ model Assignment {
   attachmentName      String?  @db.VarChar(255)
   attachmentMimeType  String?  @db.VarChar(140)
   attachmentSizeBytes BigInt?
-  maxMarks            Decimal  @default(100) @db.Decimal(6, 2)
+  maxMarks            Decimal            @default(100) @db.Decimal(6, 2)
   dueDate             DateTime
-  isPublished         Boolean  @default(true)
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  isPublished                Boolean                @default(false)
+  category                   AssessmentCategory     @default(ASSIGNMENT)
+  workCategory               AssignmentWorkCategory @default(HOMEWORK)
+  customCategory             String?                @db.VarChar(60)
+  isGraded                   Boolean                @default(true)
+  allowLateSubmission        Boolean                @default(true)
+  latePolicy                 String?                @db.VarChar(255)
+  allowResubmission          Boolean                @default(true)
+  maxResubmissions           Int                    @default(3)
+  progressiveSubmission      Boolean                @default(true)
+  rubricJson                 Json?
+  allowedSubmissionTypesJson Json?
+  approvalStatus             AssessmentStatus       @default(DRAFT)
+  version                    Int                    @default(1)
+  submittedByUserId          String?
+  submittedAt                DateTime?
+  reviewedByAdminId          String?
+  reviewedAt                 DateTime?
+  reviewComment              String?                @db.Text
+  importedDocumentId         String?
+  archivedAt                 DateTime?
+  createdAt                  DateTime               @default(now())
+  updatedAt                  DateTime               @updatedAt
 
-  grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Restrict)
-  subject          Subject                @relation(fields: [subjectId], references: [id], onDelete: Restrict)
-  module           LearningModule?        @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  topic            Topic?                 @relation(fields: [topicId], references: [id], onDelete: SetNull)
-  teacher          Teacher                @relation(fields: [teacherId], references: [id], onDelete: Restrict)
-  attachmentObject StoredObject?          @relation("AssignmentAttachmentObject", fields: [attachmentObjectId], references: [id], onDelete: SetNull)
+  grade            Grade                   @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject          Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module           LearningModule?         @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  topic            Topic?                  @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  teacher          Teacher                 @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  attachmentObject StoredObject?           @relation("AssignmentAttachmentObject", fields: [attachmentObjectId], references: [id], onDelete: SetNull)
   submissions      AssignmentSubmission[]
   recipients       AssignmentRecipient[]
+  approvalLogs     AssessmentApprovalLog[] @relation("AssignmentApprovalLogs")
+  attachments      AssignmentAttachment[]
+  parts            AssignmentPart[]
+  extensions       AssignmentExtension[]
 
   @@index([gradeId, subjectId, dueDate])
   @@map("assignments")
@@ -613,10 +723,11 @@ model AssignmentSubmission {
   gradedByTeacherId String?
   gradedAt          DateTime?
 
-  assignment      Assignment    @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
-  student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  gradedByTeacher Teacher?      @relation(fields: [gradedByTeacherId], references: [id], onDelete: SetNull)
-  fileObject      StoredObject? @relation("SubmissionFileObject", fields: [fileObjectId], references: [id], onDelete: SetNull)
+  assignment      Assignment                 @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student         Student                    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  gradedByTeacher Teacher?                   @relation(fields: [gradedByTeacherId], references: [id], onDelete: SetNull)
+  fileObject      StoredObject?              @relation("SubmissionFileObject", fields: [fileObjectId], references: [id], onDelete: SetNull)
+  partSubmissions AssignmentPartSubmission[]
 
   @@unique([assignmentId, studentId])
   @@index([studentId, status])
@@ -634,7 +745,10 @@ model Question {
   promptEn             String               @db.Text
   promptTa             String               @db.Text
   diagramKey           String?              @db.VarChar(255)
+  diagramUrl           String?              @db.VarChar(512)
+  diagramPublicId      String?              @db.VarChar(255)
   optionsJson          Json?
+  subQuestionsJson     Json?
   correctOption        String?              @db.VarChar(8)
   explanationEn        String?              @db.Text
   explanationTa        String?              @db.Text
@@ -697,18 +811,42 @@ model Examination {
   answerReviewPolicy AnswerReviewPolicy @default(AFTER_SUBMIT)
   resultsPublished   Boolean            @default(true)
   resultsPublishedAt DateTime?
-  academicTermId     String?
-  isPublished        Boolean            @default(false)
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  academicTermId      String?
+  isPublished               Boolean            @default(false)
+  category                  AssessmentCategory @default(EXAMINATION)
+  customCategory            String?            @db.VarChar(60)
+  instructions              String?            @db.Text
+  defaultMarkPerQuestion    Decimal?           @db.Decimal(5, 2)
+  resultReleaseMode         ResultReleaseMode  @default(IMMEDIATE)
+  resultReleaseDelayMinutes Int?
+  resultReleaseAt           DateTime?
+  approvalStatus            AssessmentStatus   @default(DRAFT)
+  version                   Int                @default(1)
+  submittedByUserId         String?
+  submittedAt               DateTime?
+  reviewedByAdminId         String?
+  reviewedAt                DateTime?
+  reviewComment             String?            @db.Text
+  attachmentObjectId        String?
+  attachmentKey             String?            @db.VarChar(512)
+  attachmentName            String?            @db.VarChar(255)
+  attachmentMimeType        String?            @db.VarChar(140)
+  attachmentSizeBytes       BigInt?
+  importedDocumentId        String?
+  archivedAt                DateTime?
+  createdAt                 DateTime           @default(now())
+  updatedAt                 DateTime           @updatedAt
 
-  grade            Grade           @relation(fields: [gradeId], references: [id], onDelete: Restrict)
-  subject          Subject         @relation(fields: [subjectId], references: [id], onDelete: Restrict)
-  module           LearningModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  createdByTeacher Teacher         @relation(fields: [createdByTeacherId], references: [id], onDelete: Restrict)
-  academicTerm     AcademicTerm?   @relation(fields: [academicTermId], references: [id], onDelete: SetNull)
-  examQuestions    ExamQuestion[]
-  attempts         ExamAttempt[]
+  grade             Grade                   @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject           Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module            LearningModule?         @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  createdByTeacher  Teacher                 @relation(fields: [createdByTeacherId], references: [id], onDelete: Restrict)
+  academicTerm      AcademicTerm?           @relation(fields: [academicTermId], references: [id], onDelete: SetNull)
+  attachmentObject  StoredObject?           @relation("ExamAttachmentObject", fields: [attachmentObjectId], references: [id], onDelete: SetNull)
+  examQuestions     ExamQuestion[]
+  approvalLogs      AssessmentApprovalLog[] @relation("ExamApprovalLogs")
+  attempts          ExamAttempt[]
+  extensionRequests ExamExtensionRequest[]
 
   @@index([gradeId, subjectId, isPublished, startTime])
   @@map("examinations")
@@ -1198,6 +1336,7 @@ model LearningModule {
   descriptionTa   String?  @db.Text
   sortOrder       Int      @default(0)
   isActive        Boolean  @default(true)
+  archivedAt      DateTime?
   createdByUserId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -1230,6 +1369,11 @@ model StoredObject {
   uploadedByUserId String
   gradeId          String?
   subjectId        String?
+  moduleId         String?
+  topicId          String?
+  visibility       String       @default("PRIVATE") @db.VarChar(24)
+  version          Int          @default(1)
+  replacedByObjectId String?    @db.VarChar(191)
   isDeleted        Boolean      @default(false)
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
@@ -1237,6 +1381,7 @@ model StoredObject {
   uploadedBy            User                   @relation("UploadedObjects", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
   materialFiles         MaterialFile[]
   assignmentAttachments Assignment[]           @relation("AssignmentAttachmentObject")
+  examAttachments       Examination[]          @relation("ExamAttachmentObject")
   submissionFiles       AssignmentSubmission[] @relation("SubmissionFileObject")
 
   @@index([scope, gradeId, subjectId])
@@ -1272,4 +1417,161 @@ model MultipartUploadSession {
   @@index([initiatedByUserId, status])
   @@index([status, expiresAt])
   @@map("multipart_upload_sessions")
+}
+
+model AssessmentApprovalLog {
+  id            String               @id @default(cuid())
+  entityType    AssessmentEntityType
+  entityId      String
+  examinationId String?
+  assignmentId  String?
+  version       Int                  @default(1)
+  fromStatus    AssessmentStatus?
+  toStatus      AssessmentStatus
+  actorUserId   String
+  actorRole     UserRole
+  comment       String?              @db.Text
+  snapshotJson  Json?
+  createdAt     DateTime             @default(now())
+
+  examination Examination? @relation("ExamApprovalLogs", fields: [examinationId], references: [id], onDelete: Cascade)
+  assignment  Assignment?  @relation("AssignmentApprovalLogs", fields: [assignmentId], references: [id], onDelete: Cascade)
+  actor       User         @relation("ApprovalLogActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("assessment_approval_logs")
+}
+
+model StudentEnrollmentHistory {
+  id              String   @id @default(cuid())
+  studentId       String
+  fromGradeId     String?
+  toGradeId       String
+  academicYearId  String?
+  promotedByUserId String?
+  notes           String?  @db.VarChar(255)
+  promotedAt      DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, promotedAt])
+  @@map("student_enrollment_history")
+}
+
+model ApprovalPolicyRule {
+  id              String               @id @default(cuid())
+  entityType      AssessmentEntityType
+  categoryKey     String               @db.VarChar(60)
+  policyMode      ApprovalPolicyMode
+  updatedByUserId String?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@unique([entityType, categoryKey])
+  @@map("approval_policy_rules")
+}
+
+model ExamExtensionRequest {
+  id               String                 @id @default(cuid())
+  examinationId    String
+  studentId        String
+  reason           String                 @db.Text
+  requestedMinutes Int                    @default(20)
+  status           ExtensionRequestStatus @default(PENDING)
+  approvedMinutes  Int?
+  originalEndTime  DateTime
+  revisedEndTime   DateTime?
+  reviewedByUserId String?
+  reviewComment    String?                @db.Text
+  reviewedAt       DateTime?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  examination Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  student     Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([examinationId, studentId])
+  @@index([status, createdAt])
+  @@map("exam_extension_requests")
+}
+
+model AssignmentAttachment {
+  id                 String   @id @default(cuid())
+  assignmentId       String
+  storageProvider    String   @db.VarChar(24)
+  storedObjectId     String?
+  cloudinaryUrl      String?  @db.VarChar(512)
+  cloudinaryPublicId String?  @db.VarChar(255)
+  fileName           String   @db.VarChar(255)
+  mimeType           String   @db.VarChar(140)
+  sizeBytes          BigInt?
+  sortOrder          Int      @default(0)
+  createdAt          DateTime @default(now())
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@index([assignmentId, sortOrder])
+  @@map("assignment_attachments")
+}
+
+model AssignmentPart {
+  id                String   @id @default(cuid())
+  assignmentId      String
+  title             String   @db.VarChar(200)
+  instructions      String?  @db.Text
+  sortOrder         Int      @default(0)
+  isRequired        Boolean  @default(true)
+  maxMarks          Decimal? @db.Decimal(6, 2)
+  acceptedTypesJson Json?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  assignment      Assignment                 @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  partSubmissions AssignmentPartSubmission[]
+
+  @@index([assignmentId, sortOrder])
+  @@map("assignment_parts")
+}
+
+model AssignmentPartSubmission {
+  id                String               @id @default(cuid())
+  submissionId      String
+  partId            String
+  version           Int                  @default(1)
+  status            PartSubmissionStatus @default(NOT_STARTED)
+  answerText        String?              @db.Text
+  photoUrlsJson     Json?
+  fileObjectIdsJson Json?
+  marks             Decimal?             @db.Decimal(6, 2)
+  feedback          String?              @db.Text
+  isLate            Boolean              @default(false)
+  submittedAt       DateTime?
+  gradedAt          DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  submission AssignmentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  part       AssignmentPart       @relation(fields: [partId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, partId, version])
+  @@index([submissionId, partId])
+  @@map("assignment_part_submissions")
+}
+
+model AssignmentExtension {
+  id              String   @id @default(cuid())
+  assignmentId    String
+  studentId       String
+  originalDueDate DateTime
+  revisedDueDate  DateTime
+  reason          String   @db.VarChar(255)
+  grantedByUserId String
+  createdAt       DateTime @default(now())
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([assignmentId, studentId])
+  @@map("assignment_extensions")
 }
