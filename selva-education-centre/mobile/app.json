@@ -2,6 +2,7 @@
   "expo": {
     "name": "Selva Education Centre",
     "slug": "rishi",
+    "scheme": "selvaeducation",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
