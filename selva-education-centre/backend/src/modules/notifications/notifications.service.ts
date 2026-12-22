@@ -1,6 +1,27 @@
-import { NotificationPriority, NotificationType, Prisma } from '@prisma/client';
+import { DeviceTokenType, NotificationPriority, NotificationType, Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { env } from '../../config/env';
 import { sendFcmPush } from '../../config/firebase';
+import { logger } from '../../config/logger';
+
+export const NOTIFICATION_PRIORITY_META: Record<
+  NotificationPriority,
+  { label: string; colorHex: string }
+> = {
+  [NotificationPriority.MEDIUM]: { label: 'Medium', colorHex: '#2563EB' }, // Blue
+  [NotificationPriority.IMPORTANT]: { label: 'Important', colorHex: '#F97316' }, // Orange
+  [NotificationPriority.HIGHEST]: { label: 'Highest', colorHex: '#DC2626' }, // Red
+};
+
+export function attachPriorityMeta<T extends { priority?: NotificationPriority | null }>(item: T) {
+  const priority = item.priority ?? NotificationPriority.MEDIUM;
+  return {
+    ...item,
+    priority,
+    priorityColor: NOTIFICATION_PRIORITY_META[priority].colorHex,
+    priorityLabel: NOTIFICATION_PRIORITY_META[priority].label,
+  };
+}
 
 export interface NotifyUsersInput {
   userIds: string[];
@@ -35,6 +56,41 @@ function mapNotificationTypeToPref(type: NotificationType): PrefField | null {
   }
 }
 
+async function sendExpoPushBatch(
+  tokens: string[],
+  title: string,
+  body: string,
+  data: Record<string, string>,
+  priority: NotificationPriority,
+): Promise<void> {
+  if (env.NODE_ENV === 'test' || tokens.length === 0) return;
+  const validExpoTokens = tokens.filter(
+    (t) => t.startsWith('ExponentPushToken[') || t.startsWith('ExpoPushToken['),
+  );
+  if (validExpoTokens.length === 0) return;
+
+  try {
+    const messages = validExpoTokens.map((to) => ({
+      to,
+      sound: 'default',
+      title,
+      body,
+      data,
+      priority: priority === NotificationPriority.HIGHEST ? 'high' : 'default',
+    }));
+    await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(messages),
+    });
+  } catch (error) {
+    logger.warn('Expo push notification batch failed', { error });
+  }
+}
+
 export async function notifyUsers(input: NotifyUsersInput): Promise<void> {
   const uniqueIds = [...new Set(input.userIds)];
   if (uniqueIds.length === 0) return;
@@ -57,11 +113,13 @@ export async function notifyUsers(input: NotifyUsersInput): Promise<void> {
 
   if (eligibleUserIds.length === 0) return;
 
+  const priority = input.priority ?? NotificationPriority.MEDIUM;
+
   await prisma.notification.createMany({
     data: eligibleUserIds.map((recipientUserId) => ({
       recipientUserId,
       type: input.type,
-      priority: input.priority ?? NotificationPriority.MEDIUM,
+      priority,
       gradeId: input.gradeId ?? null,
       subjectId: input.subjectId ?? null,
       titleEn: input.titleEn,
@@ -78,26 +136,37 @@ export async function notifyUsers(input: NotifyUsersInput): Promise<void> {
     select: {
       id: true,
       preferredLanguage: true,
-      deviceTokens: { select: { fcmToken: true } },
+      deviceTokens: { select: { fcmToken: true, tokenType: true } },
     },
   });
 
-  const enTokens: string[] = [];
-  const taTokens: string[] = [];
+  const enFcmTokens: string[] = [];
+  const taFcmTokens: string[] = [];
+  const enExpoTokens: string[] = [];
+  const taExpoTokens: string[] = [];
+
   for (const u of users) {
     const p = prefMap.get(u.id);
     if (p && p.pushEnabled === false) continue;
-    const tokens = u.deviceTokens.map((d) => d.fcmToken);
-    if (u.preferredLanguage === 'TA') {
-      taTokens.push(...tokens);
-    } else {
-      enTokens.push(...tokens);
+    for (const d of u.deviceTokens ?? []) {
+      const isExpo =
+        d.tokenType === DeviceTokenType.EXPO ||
+        d.fcmToken.startsWith('ExponentPushToken[') ||
+        d.fcmToken.startsWith('ExpoPushToken[');
+      if (isExpo) {
+        if (u.preferredLanguage === 'TA') taExpoTokens.push(d.fcmToken);
+        else enExpoTokens.push(d.fcmToken);
+      } else {
+        if (u.preferredLanguage === 'TA') taFcmTokens.push(d.fcmToken);
+        else enFcmTokens.push(d.fcmToken);
+      }
     }
   }
 
   const dataPayload: Record<string, string> = {
     type: input.type,
-    priority: input.priority ?? NotificationPriority.MEDIUM,
+    priority,
+    priorityColor: NOTIFICATION_PRIORITY_META[priority].colorHex,
     ...(input.referenceType ? { referenceType: input.referenceType } : {}),
     ...(input.referenceId ? { referenceId: input.referenceId } : {}),
     ...(input.gradeId ? { gradeId: input.gradeId } : {}),
@@ -105,8 +174,10 @@ export async function notifyUsers(input: NotifyUsersInput): Promise<void> {
   };
 
   await Promise.all([
-    sendFcmPush(enTokens, input.titleEn, input.bodyEn, dataPayload),
-    sendFcmPush(taTokens, input.titleTa, input.bodyTa, dataPayload),
+    sendFcmPush(enFcmTokens, input.titleEn, input.bodyEn, dataPayload),
+    sendFcmPush(taFcmTokens, input.titleTa, input.bodyTa, dataPayload),
+    sendExpoPushBatch(enExpoTokens, input.titleEn, input.bodyEn, dataPayload, priority),
+    sendExpoPushBatch(taExpoTokens, input.titleTa, input.bodyTa, dataPayload, priority),
   ]);
 }
 
@@ -166,9 +237,14 @@ export async function notifyAdmins(payload: Omit<NotifyUsersInput, 'userIds'>): 
   });
 }
 
-export function buildNotificationWhere(userId: string, unreadOnly?: boolean): Prisma.NotificationWhereInput {
+export function buildNotificationWhere(
+  userId: string,
+  unreadOnly?: boolean,
+  priority?: NotificationPriority,
+): Prisma.NotificationWhereInput {
   return {
     recipientUserId: userId,
     ...(unreadOnly ? { isRead: false } : {}),
+    ...(priority ? { priority } : {}),
   };
 }
