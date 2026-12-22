@@ -1,0 +1,17 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: selva_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: selva_education_centre
+      MYSQL_USER: selva_user
+      MYSQL_PASSWORD: selva_password
+      MYSQL_ROOT_PASSWORD: selva_root_password
+    ports:
+      - '3306:3306'
+    volumes:
+      - selva_mysql_data:/var/lib/mysql
+
+volumes:
+  selva_mysql_data:
