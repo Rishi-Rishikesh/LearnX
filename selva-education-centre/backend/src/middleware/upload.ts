@@ -1,16 +1,53 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import multer from 'multer';
 import { env } from '../config/env';
 import { AppError } from '../utils/apiResponse';
 
-const maxBytes = Math.max(env.MAX_PDF_SIZE_MB, env.MAX_IMAGE_SIZE_MB) * 1024 * 1024;
+const legacyMaxBytes = Math.max(env.MAX_PDF_SIZE_MB, env.MAX_IMAGE_SIZE_MB) * 1024 * 1024;
+const largeMaxBytes = env.MAX_UPLOAD_SIZE_MB * 1024 * 1024;
 
 export const memoryUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: maxBytes,
+    fileSize: legacyMaxBytes,
     files: 1,
   },
 });
+
+const tempUploadDir = path.join(os.tmpdir(), 'selva-upload-tmp');
+
+export const diskTempUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      try {
+        fs.mkdirSync(tempUploadDir, { recursive: true });
+        cb(null, tempUploadDir);
+      } catch (err) {
+        cb(err as Error, tempUploadDir);
+      }
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      cb(null, `${crypto.randomUUID()}${ext}`);
+    },
+  }),
+  limits: {
+    fileSize: largeMaxBytes,
+    files: 1,
+  },
+});
+
+export async function cleanupTempFile(filePath?: string | null): Promise<void> {
+  if (!filePath) return;
+  try {
+    await fs.promises.unlink(filePath);
+  } catch {
+    // ignore missing temp file
+  }
+}
 
 export interface ValidatedUpload {
   ext: string;
