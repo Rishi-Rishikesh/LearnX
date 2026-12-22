@@ -17,6 +17,7 @@ import academicsRoutes from './modules/academics/academics.routes';
 import contentRoutes from './modules/content/content.routes';
 import assignmentsRoutes from './modules/assignments/assignments.routes';
 import examsRoutes from './modules/exams/exams.routes';
+import filesRoutes from './modules/storage/files.routes';
 import operationsRoutes from './modules/operations/operations.routes';
 
 export function createApp() {
@@ -76,6 +77,7 @@ export function createApp() {
   app.use('/api/v1/content', contentRoutes);
   app.use('/api/v1/assignments', assignmentsRoutes);
   app.use('/api/v1/exams', examsRoutes);
+  app.use('/api/v1/files', filesRoutes);
   app.use('/api/v1', operationsRoutes);
 
   app.use((_req, _res, next) => {
