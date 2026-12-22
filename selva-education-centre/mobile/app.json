@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Selva Education Centre",
+    "slug": "rishi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "lk.selvaeducation.app",
+      "versionCode": 1,
+      "permissions": [
+        "INTERNET",
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-notifications"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ef53f00e-9b4b-4482-adc0-de2e3cccccc3"
+      }
+    },
+    "owner": "rishikesh7s-team"
+  }
+}
