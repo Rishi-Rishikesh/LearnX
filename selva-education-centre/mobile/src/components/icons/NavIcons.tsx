@@ -18,7 +18,9 @@ export type NavIconName =
   | 'grading'
   | 'dashboard'
   | 'users'
-  | 'approvals';
+  | 'approvals'
+  | 'calendar'
+  | 'bell';
 
 export type AppIconName =
   | NavIconName
@@ -292,6 +294,9 @@ export const ROUTE_ICON_MAP: Record<string, NavIconName> = {
   // Student
   HomeTab: 'home',
   LearnTab: 'learn',
+  AssessmentsTab: 'exams',
+  TimetableTab: 'calendar',
+  NotificationsTab: 'bell',
   ExamsTab: 'exams',
   AssignmentsTab: 'assignments',
   SettingsTab: 'settings',

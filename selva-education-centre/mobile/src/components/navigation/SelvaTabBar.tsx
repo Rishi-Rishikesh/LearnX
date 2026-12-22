@@ -60,6 +60,7 @@ export const SelvaTabBar: React.FC<BottomTabBarProps> = ({ state, descriptors, n
               label={label}
               iconName={ROUTE_ICON_MAP[route.name] ?? 'home'}
               focused={focused}
+              badgeCount={typeof options.tabBarBadge === 'number' ? options.tabBarBadge : undefined}
               onPress={onPress}
               onLongPress={onLongPress}
             />
@@ -74,9 +75,10 @@ const TabItem: React.FC<{
   label: string;
   iconName: (typeof ROUTE_ICON_MAP)[string];
   focused: boolean;
+  badgeCount?: number;
   onPress: () => void;
   onLongPress: () => void;
-}> = ({ label, iconName, focused, onPress, onLongPress }) => {
+}> = ({ label, iconName, focused, badgeCount, onPress, onLongPress }) => {
   const { palette } = useTheme();
   const { isReduceMotionActive } = useMotion();
   const progress = useSharedValue(focused ? 1 : 0);
@@ -112,7 +114,14 @@ const TabItem: React.FC<{
         pointerEvents="none"
         style={[styles.pill, { backgroundColor: pillColor }, pillStyle]}
       />
-      <NavIcon name={iconName} color={contentColor} size={22} strokeWidth={focused ? 2.2 : 1.9} />
+      <View>
+        <NavIcon name={iconName} color={contentColor} size={22} strokeWidth={focused ? 2.2 : 1.9} />
+        {badgeCount && badgeCount > 0 ? (
+          <View style={[styles.badgeDot, { backgroundColor: '#DC2626', borderColor: palette.surfaceElevated }]}>
+            <Text style={styles.badgeText}>{badgeCount > 9 ? '9+' : badgeCount}</Text>
+          </View>
+        ) : null}
+      </View>
       <Text
         numberOfLines={1}
         style={[
@@ -162,5 +171,23 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 11,
     lineHeight: 15,
+  },
+  badgeDot: {
+    position: 'absolute',
+    top: -4,
+    right: -8,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    paddingHorizontal: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800',
+    lineHeight: 11,
   },
 });

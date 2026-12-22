@@ -12,12 +12,17 @@ import {
   BrandHeader,
   ManagementRow,
   ScreenContainer,
+  SegmentedTabs,
   StateNotice,
 } from '../../components/ui/Primitives';
-import { academicsApi, contentApi, operationsApi } from '../../api/endpoints';
+import { academicsApi, assessmentsApi, contentApi, examsApi, operationsApi } from '../../api/endpoints';
+import { getInMemoryAccessToken, normalizeApiBaseUrl } from '../../api/client';
+import { downloadSignedFile, openLocalFile } from '../../utils/fileManager';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useAuthStore } from '../../store/authStore';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
+import { TimetableManageScreen } from '../shared/TimetableManageScreen';
 
 export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { t } = useTranslation();
@@ -226,12 +231,69 @@ export const AdminApprovalsScreen: React.FC = () => {
   const { palette } = useTheme();
   const lang = usePreferencesStore((s) => s.language);
   const qc = useQueryClient();
+  const [tab, setTab] = useState<'content' | 'assessments' | 'policies'>('assessments');
+  const [statusFilter, setStatusFilter] = useState<string>('PENDING_APPROVAL');
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [historyMap, setHistoryMap] = useState<Record<string, any[]>>({});
+  const [previewMap, setPreviewMap] = useState<Record<string, any>>({});
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
+
+  const toggleStudentPreview = async (item: any) => {
+    if (previewMap[item.id]) {
+      setPreviewMap((p) => {
+        const next = { ...p };
+        delete next[item.id];
+        return next;
+      });
+      return;
+    }
+    try {
+      const preview = await examsApi.getPreview(item.id);
+      setPreviewMap((p) => ({ ...p, [item.id]: preview }));
+    } catch (err: any) {
+      setFeedback(err?.response?.data?.error?.message || 'Unable to load student preview.');
+    }
+  };
 
   const { data: pending, isLoading } = useQuery({
     queryKey: ['pending-approvals'],
     queryFn: contentApi.listPendingApprovals,
   });
+
+  const { data: assessmentOverview, isLoading: assessmentsLoading } = useQuery({
+    queryKey: ['admin-assessments-overview', statusFilter],
+    queryFn: () => assessmentsApi.getAdminOverview(statusFilter === 'ALL' ? undefined : { status: statusFilter }),
+  });
+
+  const { data: policiesData, isLoading: policiesLoading } = useQuery({
+    queryKey: ['assessment-policies'],
+    enabled: tab === 'policies',
+    queryFn: assessmentsApi.getPolicies,
+  });
+
+  const updatePolicyMutation = useMutation({
+    mutationFn: (payload: {
+      entityType: 'EXAMINATION' | 'ASSIGNMENT';
+      categoryKey: string;
+      policyMode: 'DIRECT_PUBLISH' | 'OPTIONAL_APPROVAL' | 'MANDATORY_ADMIN_APPROVAL';
+    }) => assessmentsApi.updatePolicy(payload),
+    onSuccess: () => {
+      setFeedback('Approval policy updated.');
+      qc.invalidateQueries({ queryKey: ['assessment-policies'] });
+    },
+    onError: (err: any) => {
+      setFeedback(err?.response?.data?.error?.message || 'Failed to update policy.');
+    },
+  });
+
+  const nextPolicyMode = (
+    current: string,
+  ): 'DIRECT_PUBLISH' | 'OPTIONAL_APPROVAL' | 'MANDATORY_ADMIN_APPROVAL' => {
+    if (current === 'DIRECT_PUBLISH') return 'OPTIONAL_APPROVAL';
+    if (current === 'OPTIONAL_APPROVAL') return 'MANDATORY_ADMIN_APPROVAL';
+    return 'DIRECT_PUBLISH';
+  };
 
   const decide = useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: 'APPROVE' | 'REJECT' }) =>
@@ -239,42 +301,351 @@ export const AdminApprovalsScreen: React.FC = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['pending-approvals'] }),
   });
 
+  const decideAssessment = useMutation({
+    mutationFn: ({
+      entityType,
+      id,
+      decision,
+      comment,
+      autoPublish,
+    }: {
+      entityType: 'EXAMINATION' | 'ASSIGNMENT';
+      id: string;
+      decision: 'APPROVE' | 'REJECT' | 'REQUEST_REVISION';
+      comment?: string;
+      autoPublish?: boolean;
+    }) => assessmentsApi.decideApproval(entityType, id, { decision, comment, autoPublish }),
+    onSuccess: () => {
+      setFeedback('Decision saved.');
+      qc.invalidateQueries({ queryKey: ['admin-assessments-overview'] });
+    },
+    onError: (err: any) => {
+      setFeedback(err?.response?.data?.error?.message || t('common.errorGeneric'));
+    },
+  });
+
+  const handlePreview = async (item: any) => {
+    setPreviewingId(item.id);
+    setFeedback(null);
+    try {
+      const signed = await assessmentsApi.getAttachmentUrl(item.entityType, item.id, 'attachment');
+      const dl = await downloadSignedFile({
+        signedUrl: signed.url,
+        cacheKey: `admin-preview-${signed.objectId}`,
+        fileName: signed.fileName,
+        mimeType: signed.mimeType,
+      });
+      await openLocalFile(dl.uri, dl.mimeType);
+    } catch (err: any) {
+      setFeedback(err?.response?.data?.error?.message || 'Unable to preview document.');
+    } finally {
+      setPreviewingId(null);
+    }
+  };
+
+  const toggleHistory = async (item: any) => {
+    if (historyMap[item.id]) {
+      setHistoryMap((p) => {
+        const next = { ...p };
+        delete next[item.id];
+        return next;
+      });
+      return;
+    }
+    try {
+      const logs = await assessmentsApi.getHistory(item.entityType, item.id);
+      setHistoryMap((p) => ({ ...p, [item.id]: logs }));
+    } catch {
+      setFeedback('Failed to load approval history.');
+    }
+  };
+
+  const pendingAssessCount = assessmentOverview?.counts?.PENDING_APPROVAL ?? 0;
+
   return (
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('admin.approvalQueue')}</Text>
-      {isLoading ? <StateNotice title={t('common.loading')} /> : null}
-      {pending && pending.length === 0 ? <StateNotice title="All content reviewed" /> : null}
 
-      {pending?.map((item: any) => (
-        <AppCard key={item.id}>
-          <AppBadge label={item.category} inverted />
-          <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 8 }]}>
-            {pickLocalized(lang, item.titleEn, item.titleTa)}
-          </Text>
-          <Text style={[typography.caption, { color: palette.textSecondary }]}>
-            By {item.createdBy?.fullName} · {pickLocalized(lang, item.grade?.nameEn, item.grade?.nameTa)}
-          </Text>
-          <AppInput
-            placeholder="Rejection reason (if rejecting)"
-            value={reasons[item.id] ?? ''}
-            onChangeText={(txt: string) => setReasons((p) => ({ ...p, [item.id]: txt }))}
-            style={{ marginTop: 10 }}
-          />
-          <View style={styles.rowGap}>
-            <AppButton
-              title={t('admin.approve')}
-              onPress={() => decide.mutate({ id: item.id, decision: 'APPROVE' })}
-              style={{ flex: 1 }}
-            />
-            <AppButton
-              title={t('admin.reject')}
-              onPress={() => decide.mutate({ id: item.id, decision: 'REJECT' })}
-              variant="outline"
-              style={{ flex: 1 }}
-            />
+      <SegmentedTabs
+        options={[
+          { key: 'assessments', label: 'Assessments', badgeCount: pendingAssessCount },
+          { key: 'content', label: 'Content', badgeCount: pending?.length ?? 0 },
+          { key: 'policies', label: 'Policies' },
+        ]}
+        activeKey={tab}
+        onSelect={(key) => setTab(key as 'content' | 'assessments' | 'policies')}
+      />
+
+      {feedback ? <Text style={[typography.caption, { color: palette.accent }]}>{feedback}</Text> : null}
+
+      {tab === 'assessments' ? (
+        <>
+          <View style={styles.chipRow}>
+            {(['PENDING_APPROVAL', 'APPROVED', 'REVISION_REQUIRED', 'REJECTED', 'PUBLISHED', 'ALL'] as const).map((st) => (
+              <Pressable
+                key={st}
+                onPress={() => setStatusFilter(st)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: statusFilter === st ? palette.accent : palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <Text style={[typography.caption, { color: statusFilter === st ? palette.accentText : palette.textPrimary }]}>
+                  {st.replace(/_/g, ' ')}
+                </Text>
+              </Pressable>
+            ))}
           </View>
-        </AppCard>
-      ))}
+
+          {assessmentsLoading ? <StateNotice title={t('common.loading')} /> : null}
+          {!assessmentsLoading && (!assessmentOverview?.items || assessmentOverview.items.length === 0) ? (
+            <StateNotice title="No assessments in this queue" />
+          ) : null}
+
+          {assessmentOverview?.items?.map((item: any) => (
+            <AppCard glass key={`${item.entityType}-${item.id}`}>
+              <View style={styles.rowBetween}>
+                <AppBadge label={item.category} inverted={item.approvalStatus === 'PENDING_APPROVAL'} />
+                <AppBadge label={item.approvalStatus.replace(/_/g, ' ')} />
+              </View>
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 8 }]}>
+                {pickLocalized(lang, item.titleEn, item.titleTa)}
+              </Text>
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                v{item.version} · {item.teacherName} · {pickLocalized(lang, item.grade?.nameEn, item.grade?.nameTa)} ·{' '}
+                {pickLocalized(lang, item.subject?.nameEn, item.subject?.nameTa)}
+              </Text>
+              {item.attachmentName ? (
+                <Text style={[typography.caption, { color: palette.accent, marginTop: 4 }]}>
+                  Paper: {item.attachmentName}
+                </Text>
+              ) : null}
+              {item.reviewComment ? (
+                <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 4 }]}>
+                  Feedback: {item.reviewComment}
+                </Text>
+              ) : null}
+
+              <View style={[styles.rowGap, { marginTop: spacing.sm, flexWrap: 'wrap' }]}>
+                {item.hasAttachment ? (
+                  <AppButton
+                    title="Preview Paper"
+                    variant="outline"
+                    onPress={() => handlePreview(item)}
+                    loading={previewingId === item.id}
+                    style={{ flex: 1 }}
+                  />
+                ) : null}
+                {item.entityType === 'EXAMINATION' ? (
+                  <AppButton
+                    title={previewMap[item.id] ? 'Hide Preview' : 'Student Preview'}
+                    variant="outline"
+                    onPress={() => toggleStudentPreview(item)}
+                    style={{ flex: 1 }}
+                  />
+                ) : null}
+                <AppButton
+                  title={historyMap[item.id] ? 'Hide History' : 'History'}
+                  variant="outline"
+                  onPress={() => toggleHistory(item)}
+                  style={{ flex: 1 }}
+                />
+              </View>
+
+              {previewMap[item.id] ? (
+                <View style={{ marginTop: spacing.sm, gap: 4 }}>
+                  <Text style={[typography.caption, { color: palette.accent, fontWeight: '700' }]}>
+                    Page 1: {previewMap[item.id].page1?.titleEn} · {previewMap[item.id].page1?.durationMinutes}m ·{' '}
+                    {previewMap[item.id].page1?.totalMarks} marks
+                  </Text>
+                  {previewMap[item.id].page1?.instructions ? (
+                    <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                      {previewMap[item.id].page1.instructions}
+                    </Text>
+                  ) : null}
+                  {Array.isArray(previewMap[item.id].page2)
+                    ? previewMap[item.id].page2.map((q: any) => (
+                        <Text key={q.id} style={[typography.caption, { color: palette.textPrimary }]}>
+                          Q{q.order} [{q.questionType}] ({q.marks}m): {pickLocalized(lang, q.promptEn, q.promptTa)}
+                        </Text>
+                      ))
+                    : null}
+                </View>
+              ) : null}
+
+              {historyMap[item.id] ? (
+                <View style={{ marginTop: spacing.sm, gap: 4 }}>
+                  {historyMap[item.id].map((h: any) => (
+                    <Text key={h.id} style={[typography.caption, { color: palette.textSecondary }]}>
+                      • {h.toStatus} (v{h.version}) by {h.actor?.fullName} — {h.comment || ''}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              <AppInput
+                placeholder="Reason / feedback (required for Reject or Revision)"
+                value={reasons[item.id] ?? ''}
+                onChangeText={(txt: string) => setReasons((p) => ({ ...p, [item.id]: txt }))}
+                style={{ marginTop: spacing.sm }}
+              />
+              <View style={styles.rowGap}>
+                <AppButton
+                  title="Approve & Publish"
+                  onPress={() =>
+                    decideAssessment.mutate({
+                      entityType: item.entityType,
+                      id: item.id,
+                      decision: 'APPROVE',
+                      autoPublish: true,
+                      comment: reasons[item.id] || 'Approved',
+                    })
+                  }
+                  style={{ flex: 1 }}
+                />
+                <AppButton
+                  title="Revision"
+                  variant="outline"
+                  onPress={() => {
+                    const comment = (reasons[item.id] || '').trim();
+                    if (!comment) {
+                      setFeedback('Enter a comment before requesting revision.');
+                      return;
+                    }
+                    decideAssessment.mutate({
+                      entityType: item.entityType,
+                      id: item.id,
+                      decision: 'REQUEST_REVISION',
+                      comment,
+                    });
+                  }}
+                />
+                <AppButton
+                  title={t('admin.reject')}
+                  variant="outline"
+                  onPress={() => {
+                    const comment = (reasons[item.id] || '').trim();
+                    if (!comment) {
+                      setFeedback('Enter a reason before rejecting.');
+                      return;
+                    }
+                    decideAssessment.mutate({
+                      entityType: item.entityType,
+                      id: item.id,
+                      decision: 'REJECT',
+                      comment,
+                    });
+                  }}
+                />
+              </View>
+            </AppCard>
+          ))}
+        </>
+      ) : tab === 'policies' ? (
+        <>
+          {policiesLoading ? <StateNotice title={t('common.loading')} /> : null}
+          {policiesData ? (
+            <>
+              <Text style={[typography.h3, { color: palette.textPrimary }]}>Examination Policies</Text>
+              {policiesData.examinations.map((pol) => (
+                <AppCard key={`ex-${pol.categoryKey}`}>
+                  <View style={styles.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[typography.bodyMedium, { color: palette.textPrimary, fontWeight: '700' }]}>
+                        {pol.categoryKey}
+                      </Text>
+                      <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                        {pol.policyMode.replace(/_/g, ' ')}
+                      </Text>
+                    </View>
+                    <AppButton
+                      title="Change"
+                      variant="outline"
+                      onPress={() =>
+                        updatePolicyMutation.mutate({
+                          entityType: 'EXAMINATION',
+                          categoryKey: pol.categoryKey,
+                          policyMode: nextPolicyMode(pol.policyMode),
+                        })
+                      }
+                      loading={updatePolicyMutation.isPending}
+                    />
+                  </View>
+                </AppCard>
+              ))}
+
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: spacing.sm }]}>
+                Assignment Policies
+              </Text>
+              {policiesData.assignments.map((pol) => (
+                <AppCard key={`asg-${pol.categoryKey}`}>
+                  <View style={styles.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[typography.bodyMedium, { color: palette.textPrimary, fontWeight: '700' }]}>
+                        {pol.categoryKey}
+                      </Text>
+                      <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                        {pol.policyMode.replace(/_/g, ' ')}
+                      </Text>
+                    </View>
+                    <AppButton
+                      title="Change"
+                      variant="outline"
+                      onPress={() =>
+                        updatePolicyMutation.mutate({
+                          entityType: 'ASSIGNMENT',
+                          categoryKey: pol.categoryKey,
+                          policyMode: nextPolicyMode(pol.policyMode),
+                        })
+                      }
+                      loading={updatePolicyMutation.isPending}
+                    />
+                  </View>
+                </AppCard>
+              ))}
+            </>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {isLoading ? <StateNotice title={t('common.loading')} /> : null}
+          {pending && pending.length === 0 ? <StateNotice title="All content reviewed" /> : null}
+
+          {pending?.map((item: any) => (
+            <AppCard key={item.id}>
+              <AppBadge label={item.category} inverted />
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 8 }]}>
+                {pickLocalized(lang, item.titleEn, item.titleTa)}
+              </Text>
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                By {item.createdBy?.fullName} · {pickLocalized(lang, item.grade?.nameEn, item.grade?.nameTa)}
+              </Text>
+              <AppInput
+                placeholder="Rejection reason (if rejecting)"
+                value={reasons[item.id] ?? ''}
+                onChangeText={(txt: string) => setReasons((p) => ({ ...p, [item.id]: txt }))}
+                style={{ marginTop: 10 }}
+              />
+              <View style={styles.rowGap}>
+                <AppButton
+                  title={t('admin.approve')}
+                  onPress={() => decide.mutate({ id: item.id, decision: 'APPROVE' })}
+                  style={{ flex: 1 }}
+                />
+                <AppButton
+                  title={t('admin.reject')}
+                  onPress={() => decide.mutate({ id: item.id, decision: 'REJECT' })}
+                  variant="outline"
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </AppCard>
+          ))}
+        </>
+      )}
     </ScreenContainer>
   );
 };
@@ -282,23 +653,116 @@ export const AdminApprovalsScreen: React.FC = () => {
 export const AdminReportsScreen: React.FC = () => {
   const { t } = useTranslation();
   const { palette } = useTheme();
-  const { data } = useQuery({ queryKey: ['admin-monthly-report'], queryFn: () => operationsApi.getMonthlyReport() });
+  const apiBaseUrl = usePreferencesStore((s) => s.apiBaseUrl);
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+  const [exporting, setExporting] = useState<'pdf' | 'xlsx' | null>(null);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['admin-monthly-detailed', year, month],
+    queryFn: () => operationsApi.getDetailedMonthlyReport({ year, month }),
+  });
+
+  const handleExport = async (format: 'pdf' | 'xlsx') => {
+    setExporting(format);
+    setExportMsg(null);
+    try {
+      const base = normalizeApiBaseUrl(apiBaseUrl);
+      const token = getInMemoryAccessToken();
+      const target = `${FileSystem.documentDirectory ?? ''}selva-report-${year}-${month}.${format}`;
+      const res = await FileSystem.downloadAsync(
+        `${base}/reports/export?format=${format}&year=${year}&month=${month}`,
+        target,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+      );
+      if (res.status >= 400) throw new Error('Export failed');
+      await openLocalFile(
+        res.uri,
+        format === 'pdf'
+          ? 'application/pdf'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+    } catch {
+      setExportMsg(`Failed to export ${format.toUpperCase()} report.`);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('admin.monthlyReports')}</Text>
+      <View style={styles.rowGap}>
+        <AppButton
+          title="Export PDF"
+          onPress={() => handleExport('pdf')}
+          loading={exporting === 'pdf'}
+          style={{ flex: 1 }}
+        />
+        <AppButton
+          title="Export Excel"
+          variant="outline"
+          onPress={() => handleExport('xlsx')}
+          loading={exporting === 'xlsx'}
+          style={{ flex: 1 }}
+        />
+      </View>
+      {exportMsg ? <Text style={[typography.caption, { color: palette.danger }]}>{exportMsg}</Text> : null}
+      {isLoading ? <StateNotice title={t('common.loading')} /> : null}
       {data ? (
-        <AppCard>
-          <Text style={[typography.h2, { color: palette.textPrimary }]}>
-            {data.year}-{String(data.month).padStart(2, '0')}
-          </Text>
-          <Text style={[typography.body, { color: palette.textSecondary, marginTop: 8 }]}>
-            Students: {data.studentsCount}{'\n'}
-            Attendance Rate: {data.attendanceRate}% ({data.attendanceRecordsCount} records){'\n'}
-            Exams Completed: {data.examsCompletedCount} (Avg {data.averageExamPercentage}%){'\n'}
-            Materials Published: {data.materialsPublishedCount}
-          </Text>
-        </AppCard>
+        <>
+          <AppCard glass glow>
+            <Text style={[typography.h2, { color: palette.textPrimary }]}>
+              {year}-{String(month).padStart(2, '0')}
+            </Text>
+            <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
+              {data.calculationMethod}
+            </Text>
+            <Text style={[typography.body, { color: palette.textPrimary, marginTop: 10 }]}>
+              Students: {data.students.total} (Active {data.students.active} · Inactive {data.students.inactive} · Suspended {data.students.suspended}){'\n'}
+              Active Teachers: {data.activeTeachers}{'\n'}
+              Materials Uploaded: {data.materialsUploaded}{'\n'}
+              Attendance Rate: {data.attendance.rate}% ({data.attendance.totalRecords} records)
+            </Text>
+          </AppCard>
+          <AppCard glass>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>Performance & Trends</Text>
+            <Text style={[typography.display, { color: palette.accent, marginTop: 4 }]}>
+              {data.performance.averagePercentage}%
+            </Text>
+            <Text style={[typography.caption, { color: palette.textSecondary }]}>
+              Previous Period: {data.performance.previousAveragePercentage}% · Trend:{' '}
+              {data.performance.trendDelta >= 0 ? `+${data.performance.trendDelta}%` : `${data.performance.trendDelta}%`}
+            </Text>
+          </AppCard>
+          <AppCard glass>
+            <View style={styles.rowBetween}>
+              <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 6 }]}>Assessment Approvals</Text>
+              {data.isProvisional ? <AppBadge label="Provisional" inverted /> : null}
+            </View>
+            <Text style={[typography.body, { color: palette.textSecondary }]}>
+              Total Created: {data.assessments.totalCreated}{'\n'}
+              Pending Approval: {data.assessments.approvalCounts.PENDING_APPROVAL}{'\n'}
+              Approved: {data.assessments.approvalCounts.APPROVED}{'\n'}
+              Rejected: {data.assessments.approvalCounts.REJECTED}{'\n'}
+              Published: {data.assessments.approvalCounts.PUBLISHED}{'\n'}
+              Completed Attempts: {data.assessments.completedAttempts}{'\n'}
+              Pending Manual Marking: {data.assessments.pendingManualMarkingCount ?? 0}
+            </Text>
+          </AppCard>
+          {data.students.byGrade?.length ? (
+            <AppCard glass>
+              <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 6 }]}>Enrolments by Grade</Text>
+              {data.students.byGrade.map((g: any) => (
+                <Text key={g.id} style={[typography.body, { color: palette.textSecondary }]}>
+                  • {g.nameEn} ({g.code}): {g.count} students
+                </Text>
+              ))}
+            </AppCard>
+          ) : null}
+        </>
       ) : null}
     </ScreenContainer>
   );
@@ -399,85 +863,14 @@ export const AdminFeesScreen: React.FC = () => {
   );
 };
 
-export const AdminTimetableManageScreen: React.FC = () => {
-  const { t } = useTranslation();
-  const { palette } = useTheme();
-  const lang = usePreferencesStore((s) => s.language);
-  const qc = useQueryClient();
-
-  const [dayOfWeek, setDayOfWeek] = useState<'MONDAY' | 'TUESDAY' | 'WEDNESDAY' | 'THURSDAY' | 'FRIDAY' | 'SATURDAY'>('MONDAY');
-  const [startTime, setStartTime] = useState('16:00');
-  const [endTime, setEndTime] = useState('17:30');
-  const [room, setRoom] = useState('Hall A');
-
-  const { data: grades } = useQuery({ queryKey: ['grades'], queryFn: academicsApi.getGrades });
-  const { data: subjects } = useQuery({ queryKey: ['subjects'], queryFn: academicsApi.getSubjects });
-  const { data: teachers } = useQuery({ queryKey: ['admin-teachers'], queryFn: operationsApi.listTeachers });
-  const { data: entries } = useQuery({ queryKey: ['timetable'], queryFn: () => operationsApi.getTimetable() });
-
-  const createEntry = useMutation({
-    mutationFn: () =>
-      operationsApi.createTimetable({
-        gradeId: grades![0].id,
-        subjectId: subjects![0].id,
-        teacherId: teachers![0].id,
-        dayOfWeek,
-        startTime,
-        endTime,
-        room,
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['timetable'] }),
-  });
-
-  return (
-    <ScreenContainer>
-      <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('admin.timetableMgmt')}</Text>
-      {grades?.length && subjects?.length && teachers?.length ? (
-        <AppCard>
-          <View style={styles.chipRow}>
-            {(['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'] as const).map((d) => (
-              <Pressable
-                key={d}
-                onPress={() => setDayOfWeek(d)}
-                style={[
-                  styles.chip,
-                  { backgroundColor: dayOfWeek === d ? palette.accent : palette.surface, borderColor: palette.border },
-                ]}
-              >
-                <Text style={[typography.caption, { color: dayOfWeek === d ? palette.accentText : palette.textPrimary }]}>
-                  {d.slice(0, 3)}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <AppInput label="Start Time (HH:MM)" value={startTime} onChangeText={setStartTime} />
-          <AppInput label="End Time (HH:MM)" value={endTime} onChangeText={setEndTime} />
-          <AppInput label="Room" value={room} onChangeText={setRoom} />
-          <AppButton title={t('common.save')} onPress={() => createEntry.mutate()} loading={createEntry.isPending} />
-        </AppCard>
-      ) : null}
-
-      {entries?.map((entry: any) => (
-        <AppCard key={entry.id}>
-          <AppBadge label={entry.dayOfWeek} />
-          <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 6 }]}>
-            {pickLocalized(lang, entry.grade?.nameEn, entry.grade?.nameTa)} ·{' '}
-            {pickLocalized(lang, entry.subject?.nameEn, entry.subject?.nameTa)}
-          </Text>
-          <Text style={[typography.caption, { color: palette.textSecondary }]}>
-            {entry.startTime} – {entry.endTime} · {entry.room}
-          </Text>
-        </AppCard>
-      ))}
-    </ScreenContainer>
-  );
-};
+export const AdminTimetableManageScreen: React.FC = () => <TimetableManageScreen />;
 
 export const AdminBroadcastScreen: React.FC = () => {
   const { t } = useTranslation();
   const { palette } = useTheme();
   const [titleEn, setTitleEn] = useState('');
   const [bodyEn, setBodyEn] = useState('');
+  const [priority, setPriority] = useState<'MEDIUM' | 'IMPORTANT' | 'HIGHEST'>('MEDIUM');
   const [sent, setSent] = useState(false);
 
   const sendMutation = useMutation({
@@ -487,6 +880,7 @@ export const AdminBroadcastScreen: React.FC = () => {
         titleTa: titleEn,
         bodyEn,
         bodyTa: bodyEn,
+        priority,
       }),
     onSuccess: () => {
       setTitleEn('');
@@ -499,6 +893,26 @@ export const AdminBroadcastScreen: React.FC = () => {
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('admin.broadcast')}</Text>
       <AppCard>
+        <View style={styles.chipRow}>
+          {([
+            { key: 'MEDIUM', color: '#2563EB' },
+            { key: 'IMPORTANT', color: '#F97316' },
+            { key: 'HIGHEST', color: '#DC2626' },
+          ] as const).map((pr) => (
+            <Pressable
+              key={pr.key}
+              onPress={() => setPriority(pr.key)}
+              style={[
+                styles.chip,
+                { backgroundColor: priority === pr.key ? pr.color : palette.surface, borderColor: pr.color },
+              ]}
+            >
+              <Text style={[typography.caption, { color: priority === pr.key ? '#FFFFFF' : palette.textPrimary }]}>
+                {pr.key}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
         <AppInput label="Title" value={titleEn} onChangeText={setTitleEn} />
         <AppInput label="Message" value={bodyEn} onChangeText={setBodyEn} multiline />
         {sent ? <Text style={[typography.caption, { color: palette.success, marginBottom: 8 }]}>Broadcast sent.</Text> : null}

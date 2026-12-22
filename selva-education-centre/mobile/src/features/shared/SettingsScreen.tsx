@@ -6,6 +6,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeContext';
 import { radii, spacing, typography } from '../../theme/tokens';
 import { AppButton, AppCard, AppInput, ScreenContainer, SegmentedTabs } from '../../components/ui/Primitives';
+import { UserAvatar } from '../../components/ui/UserAvatar';
 import { AppIcon } from '../../components/icons/NavIcons';
 import { AnimatedBackground } from '../../components/motion/AnimatedBackground';
 import { usePreferencesStore } from '../../store/preferencesStore';
@@ -14,7 +15,7 @@ import { operationsApi } from '../../api/endpoints';
 import { pickLocalized } from '../../i18n';
 import { apiClient } from '../../api/client';
 
-export const SettingsScreen: React.FC = () => {
+export const SettingsScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { t } = useTranslation();
   const { palette } = useTheme();
   const prefs = usePreferencesStore();
@@ -58,13 +59,13 @@ export const SettingsScreen: React.FC = () => {
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('settings.title')}</Text>
 
-      {/* Profile Summary Card */}
-      <AppCard glass style={styles.profileCard}>
-        <View style={[styles.profileAvatar, { backgroundColor: palette.accent }]}>
-          <Text style={[typography.h2, { color: palette.accentText, fontWeight: '800' }]}>
-            {(user?.fullName?.[0] ?? 'S').toUpperCase()}
-          </Text>
-        </View>
+      {/* Profile Summary Card — clickable to open role-specific Profile screen */}
+      <AppCard
+        glass
+        onPress={navigation ? () => navigation.navigate('Profile') : undefined}
+        style={styles.profileCard}
+      >
+        <UserAvatar uri={user?.profileImageUrl} role={user?.role} size={52} />
         <View style={{ flex: 1 }}>
           <Text style={[typography.h3, { color: palette.textPrimary, fontWeight: '700' }]}>
             {user?.fullName}
