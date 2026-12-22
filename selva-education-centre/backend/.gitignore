@@ -4,3 +4,4 @@ uploads/
 .env
 tests/.tmp-uploads/
 *.log
+.env.example
