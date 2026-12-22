@@ -20,6 +20,8 @@ import {
   StateNotice,
 } from '../../components/ui/Primitives';
 import { AppIcon, AppIconName } from '../../components/icons/NavIcons';
+import { UserAvatar } from '../../components/ui/UserAvatar';
+import { useAuthStore } from '../../store/authStore';
 import { studentApi } from '../../api/endpoints';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
@@ -183,6 +185,7 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
   const { t } = useTranslation();
   const { palette } = useTheme();
   const lang = usePreferencesStore((s) => s.language);
+  const authUser = useAuthStore((s) => s.user);
   const [activeBottomTab, setActiveBottomTab] = useState<'exam' | 'announcements'>('exam');
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
@@ -235,16 +238,14 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
         subtitle="Mathematics & Science"
         rightElement={
           <View style={styles.headerActions}>
-            <AppCard glass onPress={() => navigation.navigate('Notifications')} style={styles.bellBtn}>
+            <AppCard glass onPress={() => navigation.navigate('NotificationsTab')} style={styles.bellBtn}>
               <AppIcon name="bell" size={19} color={palette.textPrimary} strokeWidth={2} />
               {(data.unreadNotificationsCount ?? 0) > 0 ? (
                 <View style={[styles.bellDot, { backgroundColor: palette.accent, borderColor: palette.surface }]} />
               ) : null}
             </AppCard>
-            <AppCard glass onPress={() => navigation.navigate('SettingsTab')} style={styles.bellBtn}>
-              <Text style={{ fontSize: 15, color: palette.textPrimary, fontWeight: '700' }}>
-                {(data.student?.user?.fullName?.[0] ?? 'S').toUpperCase()}
-              </Text>
+            <AppCard glass onPress={() => navigation.navigate('Settings')} style={styles.bellBtn}>
+              <UserAvatar uri={authUser?.profileImageUrl} role={authUser?.role ?? 'STUDENT'} size={40} />
             </AppCard>
           </View>
         }
@@ -265,67 +266,89 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
         </View>
       </FadeInSection>
 
-      {/* Dual Theme-Adaptive Spotlight Bento Hero Cards (Mathematics & Science) */}
+      {/* Dynamic Registered Subjects (Spotlight Bento Hero Cards) */}
       <FadeInSection delay={60}>
-        <View style={styles.subjectRow}>
-          <SubjectHeroCard
-            title={t('student.mathematics')}
-            subtitle="Grades 1 – 11 & GCE A/L"
-            tag="G1–11 • A/L"
-            heroTheme={palette.mathHero}
-            themeKey={palette.name}
-            variant="math"
-            icon={
-              <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                <Path
-                  d="M5 7h14M9.5 7v9.5c0 .8-.4 1.5-1 1.8M14.8 7v8.2a2.2 2.2 0 0 0 2.2 2.2c.6 0 1.1-.2 1.5-.6"
-                  stroke={palette.mathHero.iconColor}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            }
-            onPress={() => navigation.navigate('LearnTab', { initialSubjectCode: 'MATH' })}
-          />
-          <SubjectHeroCard
-            title={t('student.science')}
-            subtitle="Grades 6 – 11 Curriculum & Practical"
-            tag="G6–11 • LAB"
-            heroTheme={palette.scienceHero}
-            themeKey={palette.name}
-            variant="science"
-            icon={
-              <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                <Path
-                  d="M9 3H15M10 3V8.5L5.5 17.2C4.8 18.5 5.7 20 7.2 20H16.8C18.3 20 19.2 18.5 18.5 17.2L14 8.5V3"
-                  stroke={palette.scienceHero.iconColor}
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            }
-            onPress={() => navigation.navigate('LearnTab', { initialSubjectCode: 'SCIENCE' })}
-          />
-        </View>
+        {data.subjects && data.subjects.length > 0 ? (
+          <View style={styles.subjectRow}>
+            {data.subjects.map((sub: any, idx: number) => {
+              const code = String(sub.code || '').toUpperCase();
+              const isMath = code.startsWith('MATH');
+              const isScience = code.startsWith('SCI');
+              const variant: 'math' | 'science' = isScience ? 'science' : isMath ? 'math' : idx % 2 === 1 ? 'science' : 'math';
+              const heroTheme = variant === 'science' ? palette.scienceHero : palette.mathHero;
+              const tag = isMath ? 'G1–11 • A/L' : isScience ? 'G6–11 • LAB' : code.slice(0, 6);
+              const subtitle =
+                pickLocalized(lang, sub.descriptionEn, sub.descriptionTa) ||
+                (isMath
+                  ? 'Grades 1 – 11 & GCE A/L'
+                  : isScience
+                    ? 'Grades 6 – 11 Curriculum & Practical'
+                    : pickLocalized(lang, data.student?.grade?.nameEn, data.student?.grade?.nameTa) || 'Registered Subject');
+
+              return (
+                <View key={sub.id} style={data.subjects.length === 1 ? { flex: 1 } : styles.subjectHalfWrap}>
+                  <SubjectHeroCard
+                    title={pickLocalized(lang, sub.nameEn, sub.nameTa)}
+                    subtitle={subtitle}
+                    tag={tag}
+                    heroTheme={heroTheme}
+                    themeKey={palette.name}
+                    variant={variant}
+                    icon={
+                      isMath ? (
+                        <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                          <Path
+                            d="M5 7h14M9.5 7v9.5c0 .8-.4 1.5-1 1.8M14.8 7v8.2a2.2 2.2 0 0 0 2.2 2.2c.6 0 1.1-.2 1.5-.6"
+                            stroke={heroTheme.iconColor}
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </Svg>
+                      ) : isScience ? (
+                        <Svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                          <Path
+                            d="M9 3H15M10 3V8.5L5.5 17.2C4.8 18.5 5.7 20 7.2 20H16.8C18.3 20 19.2 18.5 18.5 17.2L14 8.5V3"
+                            stroke={heroTheme.iconColor}
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </Svg>
+                      ) : (
+                        <AppIcon name="learn" size={20} color={heroTheme.iconColor} strokeWidth={2.1} />
+                      )
+                    }
+                    onPress={() => navigation.navigate('LearnTab', { initialSubjectCode: sub.code })}
+                  />
+                </View>
+              );
+            })}
+          </View>
+        ) : (
+          <AppCard glass>
+            <Text style={[typography.body, { color: palette.textSecondary, textAlign: 'center' }]}>
+              No subjects registered yet. Contact Selva Education Centre admin.
+            </Text>
+          </AppCard>
+        )}
       </FadeInSection>
 
       {/* 3x2 Quick Action Tile Grid with Lucide-style vector icons */}
       <FadeInSection delay={120}>
         <View style={styles.gridRow}>
-          <ActionGridTile label={t('student.timetable')} iconName="calendar" onPress={() => navigation.navigate('Timetable')} />
-          <ActionGridTile label={t('student.bookmarks')} iconName="bookmark" onPress={() => navigation.navigate('LearnTab')} />
+          <ActionGridTile label={t('student.timetable')} iconName="calendar" onPress={() => navigation.navigate('TimetableTab')} />
+          <ActionGridTile label={t('student.bookmarks')} iconName="bookmark" onPress={() => navigation.navigate('Bookmarks')} />
           <ActionGridTile label="Videos" iconName="video" onPress={() => navigation.navigate('LearnTab')} />
           <ActionGridTile
             label={t('student.assignments')}
             iconName="assignments"
-            onPress={() => navigation.navigate('Assignments')}
+            onPress={() => navigation.navigate('AssessmentsTab', { initialFilter: 'ASSIGNMENT' })}
           />
           <ActionGridTile
             label={t('nav.exams')}
             iconName="exams"
-            onPress={() => navigation.navigate('ExamsTab')}
+            onPress={() => navigation.navigate('AssessmentsTab', { initialFilter: 'EXAM' })}
           />
           <ActionGridTile label={t('student.recentResults')} iconName="trophy" onPress={() => navigation.navigate('Progress')} />
         </View>
@@ -387,7 +410,7 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
 
         {activeBottomTab === 'exam' ? (
           firstExam ? (
-            <AppCard glass onPress={() => navigation.navigate('ExamsTab')} style={styles.examRowCard}>
+            <AppCard glass onPress={() => navigation.navigate('AssessmentsTab', { initialFilter: 'EXAM' })} style={styles.examRowCard}>
               <View style={[styles.examIconBox, { backgroundColor: palette.accentSoft, borderColor: palette.motionStroke }]}>
                 <AppIcon name="calendar" size={19} color={palette.accent} strokeWidth={2} />
               </View>
@@ -483,7 +506,12 @@ const styles = StyleSheet.create({
   },
   subjectRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.md,
+  },
+  subjectHalfWrap: {
+    flexBasis: '47%',
+    flexGrow: 1,
   },
   subjectCard: {
     flex: 1,
