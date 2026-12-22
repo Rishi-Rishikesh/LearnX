@@ -337,6 +337,13 @@ export function buildOpenApiDocument() {
     { method: 'post', path: '/api/v1/fees/{id}/payments', tag: 'Fees', summary: 'Record offline fee payment (Admin)' },
     { method: 'get', path: '/api/v1/fees/{id}/receipt', tag: 'Fees', summary: 'Get fee receipt and balance' },
     { method: 'get', path: '/api/v1/reports/fees/monthly', tag: 'Reports', summary: 'Monthly fee collection report (Admin)' },
+    { method: 'get', path: '/api/v1/users/students/{id}/subjects', tag: 'Users', summary: 'List registered subjects for a student' },
+    { method: 'put', path: '/api/v1/users/students/{id}/subjects', tag: 'Users', summary: 'Replace registered subjects for a student (Admin)' },
+    { method: 'put', path: '/api/v1/academics/grades/{gradeId}/subjects', tag: 'Academics', summary: 'Assign offered subjects to a grade (Admin)' },
+    { method: 'get', path: '/api/v1/academics/modules', tag: 'Academics', summary: 'List learning modules scoped by role/subject registration' },
+    { method: 'post', path: '/api/v1/academics/modules', tag: 'Academics', summary: 'Create learning module (Teacher / Admin)' },
+    { method: 'patch', path: '/api/v1/academics/modules/{id}', tag: 'Academics', summary: 'Update learning module (Teacher / Admin)' },
+    { method: 'delete', path: '/api/v1/academics/modules/{id}', tag: 'Academics', summary: 'Deactivate learning module (Teacher / Admin)' },
   ];
 
   for (const ep of opsEndpoints) {
