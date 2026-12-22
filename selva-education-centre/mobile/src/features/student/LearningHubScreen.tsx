@@ -18,8 +18,16 @@ import {
 import { academicsApi, contentApi } from '../../api/endpoints';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
-import { LearningMaterial, MaterialCategory } from '../../types/domain';
-import { downloadMaterialPdf, getLocalPdfPath, isPdfDownloaded } from '../../utils/fileManager';
+import { LearningMaterial, MaterialCategory, MaterialFile } from '../../types/domain';
+import {
+  downloadMaterialFile,
+  downloadMaterialPdf,
+  getLocalMaterialFilePath,
+  getLocalPdfPath,
+  isMaterialFileDownloaded,
+  isPdfDownloaded,
+  openLocalFile,
+} from '../../utils/fileManager';
 
 const MATH_CATEGORIES: MaterialCategory[] = [
   'TOPIC_LESSON',
@@ -50,38 +58,65 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
   const { palette } = useTheme();
   const lang = usePreferencesStore((s) => s.language);
 
-  const [subjectCode, setSubjectCode] = useState<string>(route?.params?.initialSubjectCode || 'MATH');
+  const [subjectCode, setSubjectCode] = useState<string>(route?.params?.initialSubjectCode || '');
+  const [selectedModuleId, setSelectedModuleId] = useState<string | undefined>(undefined);
+  const [selectedTopicId, setSelectedTopicId] = useState<string | undefined>(undefined);
   const [selectedCategory, setSelectedCategory] = useState<MaterialCategory | undefined>(undefined);
   const [search, setSearch] = useState('');
 
   useEffect(() => {
     if (route?.params?.initialSubjectCode) {
       setSubjectCode(route.params.initialSubjectCode);
+      setSelectedModuleId(undefined);
+      setSelectedTopicId(undefined);
       setSelectedCategory(undefined);
     }
   }, [route?.params?.initialSubjectCode]);
 
   const { data: subjects } = useQuery({ queryKey: ['subjects'], queryFn: academicsApi.getSubjects });
   const activeSubject =
-    subjects?.find(
-      (s) =>
-        s.code === subjectCode ||
-        s.code.toUpperCase().startsWith(subjectCode.toUpperCase()),
-    ) ?? subjects?.[0];
+    (subjectCode
+      ? subjects?.find(
+          (s) => s.code === subjectCode || s.code.toUpperCase().startsWith(subjectCode.toUpperCase()),
+        )
+      : undefined) ?? subjects?.[0];
 
-  const { data: materials, isLoading, isError, refetch } = useQuery({
-    queryKey: ['learning-materials', activeSubject?.id, selectedCategory, search],
+  const { data: learningTree } = useQuery({
+    queryKey: ['learning-tree', activeSubject?.id],
     enabled: Boolean(activeSubject?.id),
+    queryFn: () => academicsApi.getLearningTree({ subjectId: activeSubject!.id }),
+  });
+
+  const modules = learningTree?.[0]?.modules ?? [];
+  const activeModule = modules.find((m) => m.id === selectedModuleId);
+  const topics = activeModule ? activeModule.topics : learningTree?.[0]?.ungroupedTopics ?? [];
+
+  const trimmedSearch = search.trim();
+  const isCrossSearch = trimmedSearch.length >= 2;
+
+  const { data: searchResults, isLoading: searchLoading } = useQuery({
+    queryKey: ['content-search', activeSubject?.id, trimmedSearch],
+    enabled: Boolean(activeSubject?.id) && isCrossSearch,
+    queryFn: () => contentApi.search({ q: trimmedSearch, subjectId: activeSubject?.id }),
+  });
+
+  const { data: listMaterials, isLoading: listLoading, isError, refetch } = useQuery({
+    queryKey: ['learning-materials', activeSubject?.id, selectedModuleId, selectedTopicId, selectedCategory],
+    enabled: Boolean(activeSubject?.id) && !isCrossSearch,
     queryFn: () =>
       contentApi.list({
         subjectId: activeSubject!.id,
+        moduleId: selectedModuleId,
+        topicId: selectedTopicId,
         category: selectedCategory,
-        q: search.trim() || undefined,
       }),
   });
 
-  const categories = activeSubject?.code === 'SCIENCE' ? SCIENCE_CATEGORIES : MATH_CATEGORIES;
-  const catPrefix = activeSubject?.code === 'SCIENCE' ? 'scienceCategories' : 'mathCategories';
+  const materials = isCrossSearch ? searchResults?.materials : listMaterials;
+  const isLoading = isCrossSearch ? searchLoading : listLoading;
+
+  const categories = activeSubject?.code?.toUpperCase().startsWith('SCI') ? SCIENCE_CATEGORIES : MATH_CATEGORIES;
+  const catPrefix = activeSubject?.code?.toUpperCase().startsWith('SCI') ? 'scienceCategories' : 'mathCategories';
   const isScience = activeSubject?.code?.toUpperCase().startsWith('SCI') ?? false;
   const bannerTheme = isScience ? palette.scienceHero : palette.mathHero;
   const bannerGradId = `learnHeroGrad-${isScience ? 'sci' : 'math'}-${palette.name}`;
@@ -91,8 +126,8 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('nav.learn')}</Text>
 
-      {/* Subject Switch */}
-      {subjects && subjects.length >= 2 ? (
+      {/* Subject Switch (Dynamic Registered Subjects) */}
+      {subjects && subjects.length >= 2 && subjects.length <= 4 ? (
         <SegmentedTabs
           options={subjects.map((sub) => ({
             key: sub.code,
@@ -101,11 +136,13 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
           activeKey={activeSubject?.code ?? subjectCode}
           onSelect={(code) => {
             setSubjectCode(code);
+            setSelectedModuleId(undefined);
+            setSelectedTopicId(undefined);
             setSelectedCategory(undefined);
           }}
         />
       ) : (
-        <View style={styles.subjectRow}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
           {subjects?.map((sub) => {
             const active = sub.id === activeSubject?.id;
             return (
@@ -113,10 +150,12 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
                 key={sub.id}
                 onPress={() => {
                   setSubjectCode(sub.code);
+                  setSelectedModuleId(undefined);
+                  setSelectedTopicId(undefined);
                   setSelectedCategory(undefined);
                 }}
                 style={[
-                  styles.subjectPill,
+                  styles.chip,
                   {
                     backgroundColor: active ? palette.accent : palette.surface,
                     borderColor: palette.borderStrong,
@@ -129,7 +168,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
       )}
 
       {/* Theme-Adaptive Subject Hero Banner */}
@@ -179,6 +218,92 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
       ) : null}
 
       <AppInput leftIcon="search" placeholder={t('common.search')} value={search} onChangeText={setSearch} />
+
+      {/* Module Filter Chips (Subject → Grade → Module → Topic) */}
+      {!isCrossSearch && modules.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+          <Pressable
+            onPress={() => {
+              setSelectedModuleId(undefined);
+              setSelectedTopicId(undefined);
+            }}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: !selectedModuleId ? palette.accent : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Text style={[typography.caption, { color: !selectedModuleId ? palette.accentText : palette.textPrimary }]}>
+              All Modules
+            </Text>
+          </Pressable>
+          {modules.map((mod) => {
+            const active = selectedModuleId === mod.id;
+            return (
+              <Pressable
+                key={mod.id}
+                onPress={() => {
+                  setSelectedModuleId(mod.id);
+                  setSelectedTopicId(undefined);
+                }}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
+                  {pickLocalized(lang, mod.titleEn, mod.titleTa)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      {/* Topic Filter Chips */}
+      {!isCrossSearch && topics.length > 0 && selectedModuleId ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+          <Pressable
+            onPress={() => setSelectedTopicId(undefined)}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: !selectedTopicId ? palette.accent : palette.surface,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Text style={[typography.caption, { color: !selectedTopicId ? palette.accentText : palette.textPrimary }]}>
+              All Topics
+            </Text>
+          </Pressable>
+          {topics.map((tp) => {
+            const active = selectedTopicId === tp.id;
+            return (
+              <Pressable
+                key={tp.id}
+                onPress={() => setSelectedTopicId(tp.id)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
+                  {pickLocalized(lang, tp.titleEn, tp.titleTa)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {/* Category Filter Chips */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
@@ -263,6 +388,8 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
   const qc = useQueryClient();
   const { materialId } = route.params;
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadPct, setDownloadPct] = useState<Record<string, number>>({});
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const { data: material, isLoading, isError, refetch } = useQuery({
     queryKey: ['material-detail', materialId],
@@ -280,12 +407,35 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
     },
   });
 
-  const handleOpenPdf = async (fileId: string, title: string) => {
-    setDownloadingId(fileId);
+  const handleOpenFile = async (f: MaterialFile) => {
+    setFileError(null);
+    setDownloadingId(f.id);
     try {
-      const exists = await isPdfDownloaded(fileId);
-      const localPath = exists ? getLocalPdfPath(fileId) : await downloadMaterialPdf(materialId, fileId);
-      navigation.navigate('PdfViewer', { filePath: localPath, title });
+      const title = pickLocalized(lang, f.titleEn, f.titleTa);
+      if (f.fileType === 'PDF') {
+        const exists = await isPdfDownloaded(f.id);
+        const localPath = exists ? getLocalPdfPath(f.id) : await downloadMaterialPdf(materialId, f.id);
+        navigation.navigate('PdfViewer', { filePath: localPath, title });
+        return;
+      }
+
+      const exists = await isMaterialFileDownloaded(f.id, f.originalName, f.mimeType);
+      if (exists) {
+        const localPath = getLocalMaterialFilePath(f.id, f.originalName, f.mimeType);
+        await openLocalFile(localPath, f.mimeType);
+        return;
+      }
+
+      const downloaded = await downloadMaterialFile({
+        materialId,
+        fileId: f.id,
+        originalName: f.originalName,
+        mimeType: f.mimeType,
+        onProgress: (frac) => setDownloadPct((p) => ({ ...p, [f.id]: Math.round(frac * 100) })),
+      });
+      await openLocalFile(downloaded.uri, downloaded.mimeType);
+    } catch {
+      setFileError(t('common.errorGeneric'));
     } finally {
       setDownloadingId(null);
     }
@@ -327,30 +477,40 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
         </Text>
       </AppCard>
 
-      {material.files?.map((f) => (
-        <AppCard key={f.id}>
-          <Text style={[typography.h3, { color: palette.textPrimary }]}>{pickLocalized(lang, f.titleEn, f.titleTa)}</Text>
-          <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: spacing.sm }]}>{f.fileType}</Text>
-          {f.fileType === 'PDF' ? (
-            <AppButton
-              title={t('common.viewPdf')}
-              onPress={() => handleOpenPdf(f.id, pickLocalized(lang, f.titleEn, f.titleTa))}
-              loading={downloadingId === f.id}
-            />
-          ) : null}
-          {f.fileType === 'VIDEO_LINK' && f.externalUrl ? (
-            <AppButton
-              title={t('common.watchVideo')}
-              onPress={() =>
-                navigation.navigate('VideoLesson', {
-                  url: f.externalUrl!,
-                  title: pickLocalized(lang, f.titleEn, f.titleTa),
-                })
-              }
-            />
-          ) : null}
-        </AppCard>
-      ))}
+      {fileError ? <StateNotice title={fileError} isError /> : null}
+
+      {material.files?.map((f) => {
+        const pct = downloadPct[f.id];
+        const sizeMb =
+          f.sizeBytes != null ? `${(Number(f.sizeBytes) / (1024 * 1024)).toFixed(1)} MB` : null;
+        return (
+          <AppCard glass key={f.id}>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>{pickLocalized(lang, f.titleEn, f.titleTa)}</Text>
+            <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: spacing.sm }]}>
+              {f.fileType}
+              {sizeMb ? ` · ${sizeMb}` : ''}
+              {downloadingId === f.id && pct != null ? ` · ${pct}%` : ''}
+            </Text>
+            {f.fileType === 'VIDEO_LINK' && f.externalUrl ? (
+              <AppButton
+                title={t('common.watchVideo')}
+                onPress={() =>
+                  navigation.navigate('VideoLesson', {
+                    url: f.externalUrl!,
+                    title: pickLocalized(lang, f.titleEn, f.titleTa),
+                  })
+                }
+              />
+            ) : (
+              <AppButton
+                title={f.fileType === 'PDF' ? t('common.viewPdf') : t('common.openFile')}
+                onPress={() => handleOpenFile(f)}
+                loading={downloadingId === f.id}
+              />
+            )}
+          </AppCard>
+        );
+      })}
     </ScreenContainer>
   );
 };
