@@ -1,0 +1,1275 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum AppLanguage {
+  EN
+  TA
+}
+
+enum ContentLanguage {
+  EN
+  TA
+  BOTH
+}
+
+enum MaterialCategory {
+  TOPIC_LESSON
+  NOTES
+  FORMULA
+  QUICK_MATH
+  MENTAL_MATH
+  IQ
+  MATH_TRICK
+  STEP_SOLUTION
+  PRACTICE
+  DIAGRAM
+  PRACTICAL
+  MODEL_PAPER
+  VIDEO_LESSON
+}
+
+enum ApprovalStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum MaterialFileType {
+  PDF
+  IMAGE
+  VIDEO_FILE
+  VIDEO_LINK
+  DOCUMENT
+  PRESENTATION
+}
+
+enum SubmissionStatus {
+  PENDING
+  SUBMITTED
+  GRADED
+  LATE
+  REVIEWED
+}
+
+enum QuestionType {
+  MCQ
+  MULTI_SELECT
+  SHORT_ANSWER
+}
+
+enum QuestionReviewStatus {
+  DRAFT
+  NEEDS_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum CorrectAnswerState {
+  VERIFIED
+  SUGGESTED
+  MISSING
+  UNVERIFIED
+}
+
+enum ExtractionMethod {
+  PDF_TEXT
+  DOCX
+  DOC_CONVERT
+  OCR
+  MANUAL
+  AI_SUGGESTED
+}
+
+enum DocumentImportMode {
+  EXTRACT_EXISTING
+  TEACHER_ASSISTED
+  AI_SUGGESTED
+}
+
+enum DocumentJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  PARTIAL
+}
+
+enum QuestionReviewAction {
+  EDIT
+  APPROVE
+  REJECT
+  ANSWER_CHANGED
+  MARK_UNVERIFIED
+  MERGE_DUPLICATE
+}
+
+enum AnswerReviewPolicy {
+  NEVER
+  AFTER_SUBMIT
+  AFTER_EXAM_CLOSES
+  AFTER_TEACHER_RELEASE
+}
+
+enum FeePaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CHEQUE
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum ExamType {
+  PRACTICE_TEST
+  UNIT_EXAM
+  MODEL_PAPER
+  TERM_EXAM
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  PENDING_MANUAL_GRADING
+  GRADED
+}
+
+enum MarkingMode {
+  AUTO_MARKED
+  TEACHER_MARKED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  EXCUSED
+}
+
+enum DayOfWeek {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+enum FeeStatus {
+  PENDING
+  PARTIAL
+  PAID
+  OVERDUE
+}
+
+enum CalendarEventType {
+  TERM
+  HOLIDAY
+  EXAM
+  EVENT
+}
+
+enum AnnouncementScope {
+  INSTITUTION
+  GRADE
+  SUBJECT
+}
+
+enum TimetableStatus {
+  SCHEDULED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum NotificationPriority {
+  MEDIUM
+  IMPORTANT
+  HIGHEST
+}
+
+enum DeviceTokenType {
+  FCM
+  EXPO
+}
+
+enum StorageScope {
+  MATERIAL
+  ASSIGNMENT_ATTACHMENT
+  ASSIGNMENT_SUBMISSION
+  QUESTION_DIAGRAM
+  AVATAR
+}
+
+enum MultipartUploadStatus {
+  INITIATED
+  COMPLETED
+  ABORTED
+  FAILED
+}
+
+enum NotificationType {
+  ANNOUNCEMENT
+  MATERIAL
+  EXAM
+  ASSIGNMENT
+  TIMETABLE
+  APPROVAL
+  GENERAL
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+model User {
+  id                String      @id @default(cuid())
+  username          String      @unique @db.VarChar(60)
+  email             String?     @unique @db.VarChar(160)
+  passwordHash      String      @db.VarChar(255)
+  fullName          String      @db.VarChar(120)
+  phone             String?     @db.VarChar(30)
+  avatarKey         String?     @db.VarChar(255)
+  role              UserRole
+  preferredLanguage AppLanguage @default(EN)
+  isActive          Boolean     @default(true)
+  failedLoginCount  Int         @default(0)
+  lockedUntil       DateTime?
+  lastLoginAt       DateTime?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  student             Student?
+  teacher             Teacher?
+  administrator       Administrator?
+  refreshTokens       RefreshToken[]
+  deviceTokens        DeviceToken[]
+  createdMaterials    LearningMaterial[] @relation("MaterialCreator")
+  approvedMaterials   LearningMaterial[] @relation("MaterialApprover")
+  markedAttendance    AttendanceRecord[] @relation("AttendanceMarker")
+  overriddenAttendance AttendanceRecord[] @relation("AttendanceOverrider")
+  announcements       Announcement[]
+  notifications       Notification[]
+  supportTickets      SupportTicket[]    @relation("TicketOwner")
+  repliedTickets      SupportTicket[]    @relation("TicketAdmin")
+  auditLogs           AuditLog[]
+  createdEvents       CalendarEvent[]
+  recordedFees        FeeRecord[]
+  recordedFeePayments FeePayment[]
+  notificationPreference NotificationPreference?
+  uploadedDocuments   ImportedDocument[]
+  questionReviewLogs  QuestionReviewLog[]
+  attendanceCorrections AttendanceCorrection[]
+  registeredStudentSubjects StudentSubject[] @relation("SubjectRegistrar")
+  createdModules      LearningModule[] @relation("ModuleCreator")
+  uploadedObjects     StoredObject[] @relation("UploadedObjects")
+  initiatedMultipartUploads MultipartUploadSession[] @relation("InitiatedMultipartUploads")
+
+  @@index([role, isActive])
+  @@map("users")
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique @db.VarChar(64)
+  deviceInfo String?   @db.VarChar(180)
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("refresh_tokens")
+}
+
+model DeviceToken {
+  id         String          @id @default(cuid())
+  userId     String
+  fcmToken   String          @unique @db.VarChar(512)
+  tokenType  DeviceTokenType @default(FCM)
+  platform   String          @default("android") @db.VarChar(20)
+  deviceName String?         @db.VarChar(120)
+  lastSeenAt DateTime?
+  updatedAt  DateTime        @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+model Grade {
+  id         String  @id @default(cuid())
+  code       String  @unique @db.VarChar(32)
+  nameEn     String  @db.VarChar(80)
+  nameTa     String  @db.VarChar(120)
+  levelOrder Int     @unique
+  isActive   Boolean @default(true)
+
+  gradeSubjects      GradeSubject[]
+  studentSubjects    StudentSubject[]
+  modules            LearningModule[]
+  topics             Topic[]
+  students           Student[]
+  teacherAssignments TeacherAssignment[]
+  materials          LearningMaterial[]
+  assignments        Assignment[]
+  questions          Question[]
+  examinations       Examination[]
+  attendanceRecords  AttendanceRecord[]
+  timetableEntries   TimetableEntry[]
+  calendarEvents     CalendarEvent[]
+  announcements      Announcement[]
+  importedDocuments  ImportedDocument[]
+
+  @@map("grades")
+}
+
+model Subject {
+  id            String  @id @default(cuid())
+  code          String  @unique @db.VarChar(32)
+  nameEn        String  @db.VarChar(80)
+  nameTa        String  @db.VarChar(120)
+  descriptionEn String? @db.Text
+  descriptionTa String? @db.Text
+  isActive      Boolean @default(true)
+
+  gradeSubjects      GradeSubject[]
+  studentSubjects    StudentSubject[]
+  modules            LearningModule[]
+  topics             Topic[]
+  teacherAssignments TeacherAssignment[]
+  materials          LearningMaterial[]
+  assignments        Assignment[]
+  questions          Question[]
+  examinations       Examination[]
+  timetableEntries   TimetableEntry[]
+  announcements      Announcement[]
+  importedDocuments  ImportedDocument[]
+
+  @@map("subjects")
+}
+
+model GradeSubject {
+  id        String @id @default(cuid())
+  gradeId   String
+  subjectId String
+
+  grade   Grade   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([gradeId, subjectId])
+  @@map("grade_subjects")
+}
+
+model Topic {
+  id            String   @id @default(cuid())
+  gradeId       String
+  subjectId     String
+  moduleId      String?
+  titleEn       String   @db.VarChar(160)
+  titleTa       String   @db.VarChar(220)
+  descriptionEn String?  @db.Text
+  descriptionTa String?  @db.Text
+  sortOrder     Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  grade             Grade              @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject           Subject            @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  module            LearningModule?    @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  materials         LearningMaterial[]
+  assignments       Assignment[]
+  questions         Question[]
+  importedDocuments ImportedDocument[]
+
+  @@index([gradeId, subjectId, sortOrder])
+  @@index([moduleId, sortOrder])
+  @@map("topics")
+}
+
+model Student {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  admissionNumber String    @unique @db.VarChar(40)
+  gradeId         String
+  dateOfBirth     DateTime?
+  guardianName    String?   @db.VarChar(120)
+  guardianPhone   String?   @db.VarChar(30)
+  address         String?   @db.VarChar(255)
+  enrolledAt      DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grade                 Grade                  @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  studentSubjects       StudentSubject[]
+  bookmarks             Bookmark[]
+  assignmentSubmissions AssignmentSubmission[]
+  assignmentRecipients  AssignmentRecipient[]
+  examAttempts          ExamAttempt[]
+  attendanceRecords     AttendanceRecord[]
+  feeRecords            FeeRecord[]
+
+  @@index([gradeId])
+  @@map("students")
+}
+
+model Teacher {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  employeeNumber String   @unique @db.VarChar(40)
+  qualification  String?  @db.VarChar(160)
+  bioEn          String?  @db.Text
+  bioTa          String?  @db.Text
+  joinedAt       DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user               User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  teacherAssignments TeacherAssignment[]
+  assignments        Assignment[]
+  gradedSubmissions  AssignmentSubmission[]
+  questions          Question[]
+  examinations       Examination[]
+  gradedAttempts     ExamAttempt[]
+  timetableEntries   TimetableEntry[]
+
+  @@map("teachers")
+}
+
+model TeacherAssignment {
+  id         String   @id @default(cuid())
+  teacherId  String
+  gradeId    String
+  subjectId  String
+  assignedAt DateTime @default(now())
+
+  teacher Teacher @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  grade   Grade   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([teacherId, gradeId, subjectId])
+  @@index([gradeId, subjectId])
+  @@map("teacher_assignments")
+}
+
+model Administrator {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  designation String   @default("Administrator") @db.VarChar(100)
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("administrators")
+}
+
+model LearningMaterial {
+  id               String           @id @default(cuid())
+  gradeId          String
+  subjectId        String
+  moduleId         String?
+  topicId          String?
+  createdByUserId  String
+  titleEn          String           @db.VarChar(200)
+  titleTa          String           @db.VarChar(260)
+  descriptionEn    String?          @db.Text
+  descriptionTa    String?          @db.Text
+  bodyEn           String?          @db.LongText
+  bodyTa           String?          @db.LongText
+  category         MaterialCategory
+  language         ContentLanguage  @default(BOTH)
+  approvalStatus   ApprovalStatus   @default(PENDING)
+  approvedByUserId String?
+  approvedAt       DateTime?
+  rejectionReason  String?          @db.Text
+  publishedAt      DateTime?
+  isPublished      Boolean          @default(true)
+  isActive         Boolean          @default(true)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  grade      Grade           @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject    Subject         @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module     LearningModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  topic      Topic?          @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  createdBy  User            @relation("MaterialCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  approvedBy User?           @relation("MaterialApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  files      MaterialFile[]
+  bookmarks  Bookmark[]
+
+  @@index([gradeId, subjectId, approvalStatus, category])
+  @@index([createdByUserId])
+  @@map("learning_materials")
+}
+
+model MaterialFile {
+  id              String           @id @default(cuid())
+  materialId      String
+  storedObjectId  String?
+  fileType        MaterialFileType
+  titleEn         String           @db.VarChar(180)
+  titleTa         String?          @db.VarChar(220)
+  storageKey      String?          @db.VarChar(512)
+  originalName    String?          @db.VarChar(255)
+  mimeType        String?          @db.VarChar(140)
+  sizeBytes       Int?
+  sizeBytesBig    BigInt?
+  externalUrl     String?          @db.VarChar(500)
+  durationSeconds Int?
+  createdAt       DateTime         @default(now())
+
+  material     LearningMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  storedObject StoredObject?    @relation(fields: [storedObjectId], references: [id], onDelete: SetNull)
+
+  @@index([materialId])
+  @@map("material_files")
+}
+
+model Bookmark {
+  id         String   @id @default(cuid())
+  studentId  String
+  materialId String
+  createdAt  DateTime @default(now())
+
+  student  Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  material LearningMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, materialId])
+  @@map("bookmarks")
+}
+
+model Assignment {
+  id                  String   @id @default(cuid())
+  gradeId             String
+  subjectId           String
+  moduleId            String?
+  topicId             String?
+  teacherId           String
+  titleEn             String   @db.VarChar(200)
+  titleTa             String   @db.VarChar(260)
+  instructionsEn      String   @db.Text
+  instructionsTa      String   @db.Text
+  attachmentObjectId  String?
+  attachmentKey       String?  @db.VarChar(512)
+  attachmentName      String?  @db.VarChar(255)
+  attachmentMimeType  String?  @db.VarChar(140)
+  attachmentSizeBytes BigInt?
+  maxMarks            Decimal  @default(100) @db.Decimal(6, 2)
+  dueDate             DateTime
+  isPublished         Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  grade            Grade                  @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject          Subject                @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module           LearningModule?        @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  topic            Topic?                 @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  teacher          Teacher                @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  attachmentObject StoredObject?          @relation("AssignmentAttachmentObject", fields: [attachmentObjectId], references: [id], onDelete: SetNull)
+  submissions      AssignmentSubmission[]
+  recipients       AssignmentRecipient[]
+
+  @@index([gradeId, subjectId, dueDate])
+  @@map("assignments")
+}
+
+model AssignmentSubmission {
+  id                String           @id @default(cuid())
+  assignmentId      String
+  studentId         String
+  fileObjectId      String?
+  answerText        String?          @db.Text
+  fileKey           String?          @db.VarChar(512)
+  fileName          String?          @db.VarChar(255)
+  mimeType          String?          @db.VarChar(140)
+  sizeBytes         Int?
+  sizeBytesBig      BigInt?
+  submittedAt       DateTime         @default(now())
+  status            SubmissionStatus @default(SUBMITTED)
+  marks             Decimal?         @db.Decimal(6, 2)
+  feedback          String?          @db.Text
+  gradedByTeacherId String?
+  gradedAt          DateTime?
+
+  assignment      Assignment    @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  gradedByTeacher Teacher?      @relation(fields: [gradedByTeacherId], references: [id], onDelete: SetNull)
+  fileObject      StoredObject? @relation("SubmissionFileObject", fields: [fileObjectId], references: [id], onDelete: SetNull)
+
+  @@unique([assignmentId, studentId])
+  @@index([studentId, status])
+  @@map("assignment_submissions")
+}
+
+model Question {
+  id                   String               @id @default(cuid())
+  gradeId              String
+  subjectId            String
+  moduleId             String?
+  topicId              String?
+  createdByTeacherId   String
+  questionType         QuestionType
+  promptEn             String               @db.Text
+  promptTa             String               @db.Text
+  diagramKey           String?              @db.VarChar(255)
+  optionsJson          Json?
+  correctOption        String?              @db.VarChar(8)
+  explanationEn        String?              @db.Text
+  explanationTa        String?              @db.Text
+  sampleAnswerEn       String?              @db.Text
+  sampleAnswerTa       String?              @db.Text
+  marks                Decimal              @default(1) @db.Decimal(5, 2)
+  difficulty           Difficulty           @default(MEDIUM)
+  isActive             Boolean              @default(true)
+  reviewStatus         QuestionReviewStatus @default(DRAFT)
+  answerVerified       Boolean              @default(false)
+  correctAnswerState   CorrectAnswerState   @default(MISSING)
+  sourceDocumentId     String?
+  sourcePage           Int?
+  extractionMethod     ExtractionMethod?
+  extractionConfidence Decimal?             @db.Decimal(5, 2)
+  qualityFlagsJson     Json?
+  fingerprint          String?              @db.VarChar(64)
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  grade            Grade               @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject          Subject             @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module           LearningModule?     @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  topic            Topic?              @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  createdByTeacher Teacher             @relation(fields: [createdByTeacherId], references: [id], onDelete: Restrict)
+  sourceDocument   ImportedDocument?   @relation(fields: [sourceDocumentId], references: [id], onDelete: SetNull)
+  options          QuestionOption[]
+  reviewLogs       QuestionReviewLog[]
+  examQuestions    ExamQuestion[]
+  studentAnswers   StudentAnswer[]
+
+  @@index([gradeId, subjectId, topicId, questionType])
+  @@index([reviewStatus, answerVerified])
+  @@index([fingerprint])
+  @@map("questions")
+}
+
+model Examination {
+  id                 String             @id @default(cuid())
+  gradeId            String
+  subjectId          String
+  moduleId           String?
+  createdByTeacherId String
+  titleEn            String             @db.VarChar(200)
+  titleTa            String             @db.VarChar(260)
+  descriptionEn      String?            @db.Text
+  descriptionTa      String?            @db.Text
+  examType           ExamType           @default(UNIT_EXAM)
+  durationMinutes    Int
+  totalMarks         Decimal            @db.Decimal(7, 2)
+  passMarks          Decimal            @db.Decimal(7, 2)
+  startTime          DateTime
+  endTime            DateTime
+  maxAttempts        Int                @default(1)
+  showInstantResults Boolean            @default(true)
+  showExplanations   Boolean            @default(true)
+  showLeaderboard    Boolean            @default(true)
+  randomizeQuestions Boolean            @default(false)
+  randomizeOptions   Boolean            @default(false)
+  answerReviewPolicy AnswerReviewPolicy @default(AFTER_SUBMIT)
+  resultsPublished   Boolean            @default(true)
+  resultsPublishedAt DateTime?
+  academicTermId     String?
+  isPublished        Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  grade            Grade           @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject          Subject         @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module           LearningModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  createdByTeacher Teacher         @relation(fields: [createdByTeacherId], references: [id], onDelete: Restrict)
+  academicTerm     AcademicTerm?   @relation(fields: [academicTermId], references: [id], onDelete: SetNull)
+  examQuestions    ExamQuestion[]
+  attempts         ExamAttempt[]
+
+  @@index([gradeId, subjectId, isPublished, startTime])
+  @@map("examinations")
+}
+
+model ExamQuestion {
+  id            String   @id @default(cuid())
+  examinationId String
+  questionId    String
+  sortOrder     Int      @default(0)
+  marksOverride Decimal? @db.Decimal(5, 2)
+
+  examination Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  question    Question    @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  @@unique([examinationId, questionId])
+  @@index([examinationId, sortOrder])
+  @@map("exam_questions")
+}
+
+model ExamAttempt {
+  id                String        @id @default(cuid())
+  examinationId     String
+  studentId         String
+  attemptNumber     Int           @default(1)
+  status            AttemptStatus @default(IN_PROGRESS)
+  startedAt         DateTime      @default(now())
+  expiresAt         DateTime
+  submittedAt       DateTime?
+  autoMarks         Decimal       @default(0) @db.Decimal(7, 2)
+  manualMarks       Decimal       @default(0) @db.Decimal(7, 2)
+  totalMarks        Decimal       @default(0) @db.Decimal(7, 2)
+  percentage        Decimal       @default(0) @db.Decimal(5, 2)
+  passed            Boolean?
+  questionOrderJson Json?
+  optionOrderJson   Json?
+  gradedByTeacherId String?
+  gradedAt          DateTime?
+
+  examination     Examination     @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  student         Student         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  gradedByTeacher Teacher?        @relation(fields: [gradedByTeacherId], references: [id], onDelete: SetNull)
+  answers         StudentAnswer[]
+
+  @@unique([examinationId, studentId, attemptNumber])
+  @@index([studentId, status])
+  @@map("exam_attempts")
+}
+
+model StudentAnswer {
+  id              String      @id @default(cuid())
+  attemptId       String
+  questionId      String
+  selectedOption  String?     @db.VarChar(8)
+  shortAnswerText String?     @db.Text
+  markingMode     MarkingMode
+  isCorrect       Boolean?
+  marksAwarded    Decimal?    @db.Decimal(5, 2)
+  teacherFeedback String?     @db.Text
+  gradedAt        DateTime?
+
+  attempt  ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  @@unique([attemptId, questionId])
+  @@map("student_answers")
+}
+
+model AttendanceRecord {
+  id                  String           @id @default(cuid())
+  studentId           String
+  gradeId             String
+  date                DateTime         @db.Date
+  status              AttendanceStatus
+  remarks             String?          @db.VarChar(255)
+  markedByUserId      String
+  overriddenByAdminId String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  student           Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  grade             Grade   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  markedBy          User                   @relation("AttendanceMarker", fields: [markedByUserId], references: [id], onDelete: Restrict)
+  overriddenByAdmin User?                  @relation("AttendanceOverrider", fields: [overriddenByAdminId], references: [id], onDelete: SetNull)
+  corrections       AttendanceCorrection[]
+
+  @@unique([studentId, gradeId, date])
+  @@index([gradeId, date])
+  @@map("attendance_records")
+}
+
+model TimetableEntry {
+  id              String          @id @default(cuid())
+  gradeId         String
+  subjectId       String
+  teacherId       String
+  dayOfWeek       DayOfWeek
+  startTime       String          @db.VarChar(5)
+  endTime         String          @db.VarChar(5)
+  room            String?         @db.VarChar(60)
+  status          TimetableStatus @default(SCHEDULED)
+  cancelReason    String?         @db.VarChar(255)
+  cancelledDate   DateTime?       @db.Date
+  rescheduledNote String?         @db.VarChar(255)
+  isActive        Boolean         @default(true)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  grade   Grade   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  teacher Teacher @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+
+  @@index([gradeId, dayOfWeek])
+  @@index([teacherId, dayOfWeek])
+  @@map("timetable_entries")
+}
+
+model FeeRecord {
+  id                String    @id @default(cuid())
+  studentId         String
+  titleEn           String    @db.VarChar(160)
+  titleTa           String    @db.VarChar(220)
+  amount            Decimal   @db.Decimal(10, 2)
+  paidAmount        Decimal   @default(0) @db.Decimal(10, 2)
+  currency          String    @default("LKR") @db.VarChar(10)
+  dueDate           DateTime  @db.Date
+  paidAt            DateTime?
+  status            FeeStatus @default(PENDING)
+  receiptNumber     String?   @db.VarChar(80)
+  remarks           String?   @db.VarChar(255)
+  feeCategoryId     String?
+  academicTermId    String?
+  recordedByAdminId String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  recordedByAdmin User          @relation(fields: [recordedByAdminId], references: [id], onDelete: Restrict)
+  feeCategory     FeeCategory?  @relation(fields: [feeCategoryId], references: [id], onDelete: SetNull)
+  academicTerm    AcademicTerm? @relation(fields: [academicTermId], references: [id], onDelete: SetNull)
+  payments        FeePayment[]
+
+  @@index([studentId, status, dueDate])
+  @@map("fee_records")
+}
+
+model CalendarEvent {
+  id               String            @id @default(cuid())
+  titleEn          String            @db.VarChar(180)
+  titleTa          String            @db.VarChar(240)
+  descriptionEn    String?           @db.Text
+  descriptionTa    String?           @db.Text
+  eventType        CalendarEventType
+  startDate        DateTime          @db.Date
+  endDate          DateTime          @db.Date
+  gradeId          String?
+  createdByAdminId String
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  grade          Grade? @relation(fields: [gradeId], references: [id], onDelete: SetNull)
+  createdByAdmin User   @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
+
+  @@index([startDate, endDate])
+  @@map("calendar_events")
+}
+
+model Announcement {
+  id           String            @id @default(cuid())
+  titleEn      String            @db.VarChar(200)
+  titleTa      String            @db.VarChar(260)
+  bodyEn       String            @db.Text
+  bodyTa       String            @db.Text
+  scope        AnnouncementScope @default(INSTITUTION)
+  gradeId      String?
+  subjectId    String?
+  authorUserId String
+  isPinned     Boolean           @default(false)
+  publishedAt  DateTime          @default(now())
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  grade   Grade?   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  author  User     @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  @@index([scope, gradeId, publishedAt])
+  @@map("announcements")
+}
+
+model Notification {
+  id              String               @id @default(cuid())
+  recipientUserId String
+  type            NotificationType
+  priority        NotificationPriority @default(MEDIUM)
+  gradeId         String?
+  subjectId       String?
+  titleEn         String               @db.VarChar(180)
+  titleTa         String               @db.VarChar(240)
+  bodyEn          String               @db.Text
+  bodyTa          String               @db.Text
+  referenceType   String?              @db.VarChar(60)
+  referenceId     String?              @db.VarChar(64)
+  isRead          Boolean              @default(false)
+  readAt          DateTime?
+  createdAt       DateTime             @default(now())
+
+  recipient User @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+
+  @@index([recipientUserId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model SupportFaq {
+  id          String   @id @default(cuid())
+  questionEn  String   @db.VarChar(255)
+  questionTa  String   @db.VarChar(320)
+  answerEn    String   @db.Text
+  answerTa    String   @db.Text
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isPublished, sortOrder])
+  @@map("support_faqs")
+}
+
+model SupportTicket {
+  id               String       @id @default(cuid())
+  userId           String
+  subject          String       @db.VarChar(180)
+  message          String       @db.Text
+  status           TicketStatus @default(OPEN)
+  adminReply       String?      @db.Text
+  repliedByAdminId String?
+  repliedAt        DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  user           User  @relation("TicketOwner", fields: [userId], references: [id], onDelete: Cascade)
+  repliedByAdmin User? @relation("TicketAdmin", fields: [repliedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@map("support_tickets")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String?
+  action      String   @db.VarChar(100)
+  entityType  String   @db.VarChar(60)
+  entityId    String?  @db.VarChar(64)
+  detailsJson Json?
+  ipAddress   String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([action, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("audit_logs")
+}
+
+model InstitutionSetting {
+  id                     String      @id @default("singleton")
+  institutionNameEn      String      @default("Selva Education Centre") @db.VarChar(160)
+  institutionNameTa      String      @default("செல்வா கல்வி நிலையம்") @db.VarChar(200)
+  contactEmail           String?     @db.VarChar(160)
+  contactPhone           String?     @db.VarChar(40)
+  addressEn              String?     @db.VarChar(255)
+  addressTa              String?     @db.VarChar(320)
+  requireContentApproval Boolean     @default(true)
+  defaultLanguage        AppLanguage @default(EN)
+  updatedAt              DateTime    @updatedAt
+
+  @@map("institution_settings")
+}
+
+model AcademicYear {
+  id        String         @id @default(cuid())
+  name      String         @unique @db.VarChar(20)
+  startDate DateTime       @db.Date
+  endDate   DateTime       @db.Date
+  isCurrent Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  terms     AcademicTerm[]
+
+  @@map("academic_years")
+}
+
+model AcademicTerm {
+  id             String        @id @default(cuid())
+  academicYearId String
+  name           String        @db.VarChar(40)
+  startDate      DateTime      @db.Date
+  endDate        DateTime      @db.Date
+  academicYear   AcademicYear  @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  examinations   Examination[]
+  feeRecords     FeeRecord[]
+
+  @@unique([academicYearId, name])
+  @@map("academic_terms")
+}
+
+model FeeCategory {
+  id            String      @id @default(cuid())
+  code          String      @unique @db.VarChar(40)
+  nameEn        String      @db.VarChar(120)
+  nameTa        String      @db.VarChar(160)
+  defaultAmount Decimal     @db.Decimal(10, 2)
+  isActive      Boolean     @default(true)
+  feeRecords    FeeRecord[]
+
+  @@map("fee_categories")
+}
+
+model FeePayment {
+  id                String           @id @default(cuid())
+  feeRecordId       String
+  amount            Decimal          @db.Decimal(10, 2)
+  paidOn            DateTime         @db.Date
+  method            FeePaymentMethod @default(CASH)
+  referenceNo       String?          @db.VarChar(80)
+  receiptNumber     String           @unique @db.VarChar(40)
+  recordedByAdminId String
+  createdAt         DateTime         @default(now())
+
+  feeRecord       FeeRecord @relation(fields: [feeRecordId], references: [id], onDelete: Restrict)
+  recordedByAdmin User      @relation(fields: [recordedByAdminId], references: [id], onDelete: Restrict)
+
+  @@index([feeRecordId, paidOn])
+  @@map("fee_payments")
+}
+
+model NotificationPreference {
+  userId        String  @id
+  announcements Boolean @default(true)
+  materials     Boolean @default(true)
+  exams         Boolean @default(true)
+  assignments   Boolean @default(true)
+  results       Boolean @default(true)
+  timetable     Boolean @default(true)
+  attendance    Boolean @default(true)
+  pushEnabled   Boolean @default(true)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
+}
+
+model AssignmentRecipient {
+  assignmentId String
+  studentId    String
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([assignmentId, studentId])
+  @@map("assignment_recipients")
+}
+
+model AttendanceCorrection {
+  id                 String           @id @default(cuid())
+  attendanceRecordId String
+  oldStatus          AttendanceStatus
+  newStatus          AttendanceStatus
+  reason             String           @db.VarChar(255)
+  correctedByUserId  String
+  createdAt          DateTime         @default(now())
+
+  attendanceRecord AttendanceRecord @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+  correctedBy      User             @relation(fields: [correctedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([attendanceRecordId, createdAt])
+  @@map("attendance_corrections")
+}
+
+model ImportedDocument {
+  id               String   @id @default(cuid())
+  uploadedByUserId String
+  gradeId          String
+  subjectId        String
+  topicId          String?
+  documentType     String   @db.VarChar(60)
+  originalName     String   @db.VarChar(255)
+  storageKey       String   @db.VarChar(255)
+  mimeType         String   @db.VarChar(120)
+  sizeBytes        Int
+  pageCount        Int?
+  sha256           String   @db.VarChar(64)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  uploadedBy User                    @relation(fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  grade      Grade                   @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject    Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  topic      Topic?                  @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  jobs       DocumentProcessingJob[]
+  questions  Question[]
+
+  @@index([gradeId, subjectId, createdAt])
+  @@index([sha256])
+  @@map("imported_documents")
+}
+
+model DocumentProcessingJob {
+  id               String             @id @default(cuid())
+  documentId       String
+  mode             DocumentImportMode @default(EXTRACT_EXISTING)
+  status           DocumentJobStatus  @default(QUEUED)
+  progress         Int                @default(0)
+  extractionMethod ExtractionMethod?
+  attemptCount     Int                @default(0)
+  errorMessage     String?            @db.Text
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  document ImportedDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([documentId])
+  @@map("document_processing_jobs")
+}
+
+model QuestionOption {
+  id         String  @id @default(cuid())
+  questionId String
+  key        String  @db.VarChar(8)
+  textEn     String  @db.Text
+  textTa     String? @db.Text
+  isCorrect  Boolean @default(false)
+  sortOrder  Int     @default(0)
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, key])
+  @@index([questionId, sortOrder])
+  @@map("question_options")
+}
+
+model QuestionReviewLog {
+  id          String               @id @default(cuid())
+  questionId  String
+  actorUserId String
+  action      QuestionReviewAction
+  changesJson Json?
+  createdAt   DateTime             @default(now())
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  actor    User     @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([questionId, createdAt])
+  @@map("question_review_logs")
+}
+
+model StudentSubject {
+  id                 String   @id @default(cuid())
+  studentId          String
+  gradeId            String
+  subjectId          String
+  isActive           Boolean  @default(true)
+  registeredByUserId String?
+  registeredAt       DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  student      Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  grade        Grade   @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject      Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  registeredBy User?   @relation("SubjectRegistrar", fields: [registeredByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, gradeId, subjectId])
+  @@index([studentId, isActive])
+  @@index([gradeId, subjectId, isActive])
+  @@map("student_subjects")
+}
+
+model LearningModule {
+  id              String   @id @default(cuid())
+  gradeId         String
+  subjectId       String
+  titleEn         String   @db.VarChar(180)
+  titleTa         String   @db.VarChar(240)
+  descriptionEn   String?  @db.Text
+  descriptionTa   String?  @db.Text
+  sortOrder       Int      @default(0)
+  isActive        Boolean  @default(true)
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  grade        Grade              @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+  subject      Subject            @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  createdBy    User?              @relation("ModuleCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  topics       Topic[]
+  materials    LearningMaterial[]
+  questions    Question[]
+  assignments  Assignment[]
+  examinations Examination[]
+
+  @@index([gradeId, subjectId, sortOrder])
+  @@map("learning_modules")
+}
+
+model StoredObject {
+  id               String       @id @default(cuid())
+  driver           String       @default("r2") @db.VarChar(16)
+  bucket           String?      @db.VarChar(120)
+  storageKey       String       @unique @db.VarChar(512)
+  originalName     String       @db.VarChar(255)
+  mimeType         String       @db.VarChar(140)
+  extension        String       @db.VarChar(20)
+  sizeBytes        BigInt
+  etag             String?      @db.VarChar(128)
+  sha256           String?      @db.VarChar(64)
+  scope            StorageScope
+  uploadedByUserId String
+  gradeId          String?
+  subjectId        String?
+  isDeleted        Boolean      @default(false)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  uploadedBy            User                   @relation("UploadedObjects", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  materialFiles         MaterialFile[]
+  assignmentAttachments Assignment[]           @relation("AssignmentAttachmentObject")
+  submissionFiles       AssignmentSubmission[] @relation("SubmissionFileObject")
+
+  @@index([scope, gradeId, subjectId])
+  @@index([uploadedByUserId, createdAt])
+  @@map("stored_objects")
+}
+
+model MultipartUploadSession {
+  id                 String                @id @default(cuid())
+  uploadId           String                @db.VarChar(255)
+  bucket             String                @db.VarChar(120)
+  storageKey         String                @db.VarChar(512)
+  originalName       String                @db.VarChar(255)
+  mimeType           String                @db.VarChar(140)
+  extension          String                @db.VarChar(20)
+  totalSizeBytes     BigInt
+  partSizeBytes      Int
+  totalParts         Int
+  completedPartsJson Json?
+  scope              StorageScope
+  status             MultipartUploadStatus @default(INITIATED)
+  initiatedByUserId  String
+  gradeId            String?
+  subjectId          String?
+  expiresAt          DateTime
+  completedAt        DateTime?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  initiatedBy User @relation("InitiatedMultipartUploads", fields: [initiatedByUserId], references: [id], onDelete: Cascade)
+
+  @@unique([uploadId, storageKey])
+  @@index([initiatedByUserId, status])
+  @@index([status, expiresAt])
+  @@map("multipart_upload_sessions")
+}
