@@ -5,10 +5,15 @@ import { prisma } from '../../config/prisma';
 import { resolveSafeFilePath, saveBuffer } from '../../config/storage';
 import { AppError, sendSuccess } from '../../utils/apiResponse';
 import { authenticate } from '../../middleware/authenticate';
-import { assertTeacherAssigned, authorizeRoles } from '../../middleware/authorize';
+import {
+  assertStudentRegisteredForSubject,
+  assertTeacherAssigned,
+  authorizeRoles,
+  getStudentRegisteredSubjectIds,
+} from '../../middleware/authorize';
 import { validateBody } from '../../middleware/validate';
 import { memoryUpload, validateUploadedBuffer } from '../../middleware/upload';
-import { notifyGradeStudents, notifyUsers } from '../notifications/notifications.service';
+import { notifySubjectStudents, notifyUsers } from '../notifications/notifications.service';
 
 const router = Router();
 router.use(authenticate);
@@ -16,7 +21,9 @@ router.use(authenticate);
 const createAssignmentSchema = z.object({
   gradeId: z.string().min(1),
   subjectId: z.string().min(1),
+  moduleId: z.string().optional().nullable(),
   topicId: z.string().optional().nullable(),
+  teacherId: z.string().min(1).optional(),
   titleEn: z.string().trim().min(2).max(200),
   titleTa: z.string().trim().min(2).max(260),
   instructionsEn: z.string().min(2),
@@ -41,10 +48,23 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
           : undefined;
     const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
 
+    let studentSubjectFilter: Record<string, unknown> = {};
+    if (req.user!.role === UserRole.STUDENT) {
+      const registeredSubjectIds = await getStudentRegisteredSubjectIds(req.user!);
+      if (subjectId && !registeredSubjectIds.includes(subjectId)) {
+        throw new AppError(403, 'FORBIDDEN', 'You are not registered for this subject');
+      }
+      if (registeredSubjectIds.length === 0) {
+        return sendSuccess(res, []);
+      }
+      studentSubjectFilter = { subjectId: subjectId ?? { in: registeredSubjectIds } };
+    }
+
     const assignments = await prisma.assignment.findMany({
       where: {
         ...(gradeId ? { gradeId } : {}),
         ...(subjectId ? { subjectId } : {}),
+        ...studentSubjectFilter,
         ...(req.user!.role === UserRole.STUDENT ? { isPublished: true } : {}),
         ...(req.user!.role === UserRole.TEACHER ? { teacherId: req.user!.teacherId } : {}),
       },
@@ -52,6 +72,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
       include: {
         grade: true,
         subject: true,
+        module: true,
         topic: true,
         teacher: { include: { user: { select: { fullName: true } } } },
         submissions: req.user!.studentId ? { where: { studentId: req.user!.studentId } } : false,
@@ -71,17 +92,26 @@ router.post(
     try {
       const data = req.body as z.infer<typeof createAssignmentSchema>;
       await assertTeacherAssigned(req.user!, data.gradeId, data.subjectId);
-      let teacherId = req.user!.teacherId;
+      let teacherId = req.user!.teacherId || data.teacherId;
       if (!teacherId) {
-        const firstTeacher = await prisma.teacher.findFirst();
-        if (!firstTeacher) throw new AppError(400, 'VALIDATION_ERROR', 'No teacher profile exists to own assignment');
-        teacherId = firstTeacher.id;
+        const assignedTeacher = await prisma.teacherAssignment.findFirst({
+          where: { gradeId: data.gradeId, subjectId: data.subjectId },
+          select: { teacherId: true },
+        });
+        if (assignedTeacher) {
+          teacherId = assignedTeacher.teacherId;
+        } else {
+          const firstTeacher = await prisma.teacher.findFirst({ select: { id: true } });
+          if (!firstTeacher) throw new AppError(400, 'VALIDATION_ERROR', 'No teacher profile exists to own assignment');
+          teacherId = firstTeacher.id;
+        }
       }
 
       const created = await prisma.assignment.create({
         data: {
           gradeId: data.gradeId,
           subjectId: data.subjectId,
+          moduleId: data.moduleId ?? null,
           topicId: data.topicId ?? null,
           teacherId,
           titleEn: data.titleEn,
@@ -95,7 +125,7 @@ router.post(
       });
 
       if (created.isPublished) {
-        await notifyGradeStudents(created.gradeId, {
+        await notifySubjectStudents(created.gradeId, created.subjectId, {
           type: NotificationType.ASSIGNMENT,
           titleEn: 'New Assignment Posted',
           titleTa: 'புதிய வீட்டுப்பாடம் வெளியிடப்பட்டது',
@@ -124,6 +154,7 @@ router.post(
       if (!assignment || !assignment.isPublished || assignment.gradeId !== req.user!.studentGradeId) {
         throw new AppError(404, 'NOT_FOUND', 'Assignment not available');
       }
+      await assertStudentRegisteredForSubject(req.user!, assignment.gradeId, assignment.subjectId);
 
       let fileKey: string | undefined;
       let fileName: string | undefined;
