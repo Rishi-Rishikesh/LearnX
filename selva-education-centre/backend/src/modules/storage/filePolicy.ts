@@ -128,6 +128,12 @@ const SCOPE_ALLOWED_KINDS: Record<StorageScope, MaterialFileType[]> = {
     MaterialFileType.IMAGE,
     MaterialFileType.VIDEO_FILE,
   ],
+  [StorageScope.EXAM_DOCUMENT]: [
+    MaterialFileType.PDF,
+    MaterialFileType.DOCUMENT,
+    MaterialFileType.PRESENTATION,
+    MaterialFileType.IMAGE,
+  ],
   [StorageScope.QUESTION_DIAGRAM]: [MaterialFileType.IMAGE],
   [StorageScope.AVATAR]: [MaterialFileType.IMAGE],
 };
@@ -200,8 +206,12 @@ export function validateFileMetadata(input: {
     );
   }
 
-  const globalMaxBytes = env.MAX_UPLOAD_SIZE_MB * 1024 * 1024;
-  const kindMaxBytes = rule.maxSizeMb() * 1024 * 1024;
+  const globalMaxBytes =
+    (env.STORAGE_DRIVER === 'b2' ? env.B2_MAX_FILE_SIZE_MB : env.MAX_UPLOAD_SIZE_MB) * 1024 * 1024;
+  const kindMaxBytes =
+    (env.STORAGE_DRIVER === 'b2' ? Math.max(rule.maxSizeMb(), env.B2_MAX_FILE_SIZE_MB) : rule.maxSizeMb()) *
+    1024 *
+    1024;
   const maxBytes = Math.min(kindMaxBytes, globalMaxBytes);
 
   if (input.sizeBytes > maxBytes) {
