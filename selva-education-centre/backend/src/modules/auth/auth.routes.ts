@@ -53,8 +53,10 @@ async function formatUserResponse(userId: string) {
       email: true,
       fullName: true,
       phone: true,
+      profileImageUrl: true,
       role: true,
       preferredLanguage: true,
+      accountStatus: true,
       isActive: true,
       lastLoginAt: true,
       student: {
