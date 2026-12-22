@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { UserProfile } from '../types/domain';
 import { clearTokens, loadTokens, saveTokens } from '../utils/secureStorage';
 import { apiClient, registerUnauthorizedHandler, setInMemoryAccessToken } from '../api/client';
+import { registerExpoPushToken, unregisterExpoPushToken } from '../utils/pushNotifications';
 import { usePreferencesStore } from './preferencesStore';
 
 interface AuthState {
@@ -31,6 +32,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       const user = res.data.data;
       usePreferencesStore.getState().setLanguage(user.preferredLanguage);
       set({ user, isAuthenticated: true, isHydrated: true });
+      registerExpoPushToken().catch(() => {});
     } catch {
       await clearTokens();
       setInMemoryAccessToken(null);
@@ -52,10 +54,12 @@ export const useAuthStore = create<AuthState>((set) => ({
     await saveTokens({ accessToken, refreshToken });
     usePreferencesStore.getState().setLanguage(user.preferredLanguage);
     set({ user, isAuthenticated: true, isHydrated: true });
+    registerExpoPushToken().catch(() => {});
   },
 
   signOut: async () => {
     try {
+      await unregisterExpoPushToken();
       const tokens = await loadTokens();
       await apiClient.post('/auth/logout', { refreshToken: tokens?.refreshToken });
     } catch {

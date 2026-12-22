@@ -3,17 +3,22 @@ import { DefaultTheme, NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import { useTheme } from '../../theme/ThemeContext';
 import { useAuthStore } from '../../store/authStore';
 import { SelvaTabBar } from '../../components/navigation/SelvaTabBar';
+import { operationsApi } from '../../api/endpoints';
 
 import { ForgotPasswordScreen, LoginScreen } from '../../features/auth/LoginScreen';
 import { SettingsScreen } from '../../features/shared/SettingsScreen';
+import { ProfileScreen } from '../../features/shared/ProfileScreen';
 import { CalendarScreen, HelpSupportScreen, NotificationsScreen } from '../../features/shared/SharedUtilityScreens';
+import { TimetableManageScreen } from '../../features/shared/TimetableManageScreen';
 import { PdfViewerScreen, VideoLessonScreen } from '../../components/media/MediaViewers';
 
 import { StudentDashboardScreen } from '../../features/student/StudentDashboardScreen';
 import { LearningHubScreen, MaterialDetailScreen } from '../../features/student/LearningHubScreen';
+import { StudentAssessmentsScreen } from '../../features/student/StudentAssessmentsScreen';
 import {
   ExamHistoryScreen,
   ExamResultScreen,
@@ -63,13 +68,26 @@ const AuthNavigator: React.FC = () => {
 
 const StudentTabNavigator: React.FC = () => {
   const { t } = useTranslation();
+  const { data: unread } = useQuery({
+    queryKey: ['notifications-unread'],
+    queryFn: operationsApi.getUnreadCount,
+    refetchInterval: 60_000,
+  });
+
   return (
     <Tab.Navigator tabBar={(props) => <SelvaTabBar {...props} />} screenOptions={{ headerShown: false }}>
       <Tab.Screen name="HomeTab" component={StudentDashboardScreen} options={{ title: t('nav.dashboard') }} />
       <Tab.Screen name="LearnTab" component={LearningHubScreen} options={{ title: t('nav.learn') }} />
-      <Tab.Screen name="ExamsTab" component={StudentExamsScreen} options={{ title: t('nav.exams') }} />
-      <Tab.Screen name="AssignmentsTab" component={AssignmentsScreen} options={{ title: t('student.assignments') }} />
-      <Tab.Screen name="SettingsTab" component={SettingsScreen} options={{ title: t('nav.settings') }} />
+      <Tab.Screen name="AssessmentsTab" component={StudentAssessmentsScreen} options={{ title: t('nav.assessments') }} />
+      <Tab.Screen name="TimetableTab" component={TimetableScreen} options={{ title: t('nav.timetable') }} />
+      <Tab.Screen
+        name="NotificationsTab"
+        component={NotificationsScreen}
+        options={{
+          title: t('nav.notifications'),
+          tabBarBadge: unread?.unreadCount ? unread.unreadCount : undefined,
+        }}
+      />
     </Tab.Navigator>
   );
 };
@@ -151,8 +169,12 @@ export const RootNavigator: React.FC = () => {
         <Stack.Screen name="Calendar" component={CalendarScreen} />
         <Stack.Screen name="Progress" component={ProgressScreen} />
         <Stack.Screen name="Notifications" component={NotificationsScreen} />
+        <Stack.Screen name="Exams" component={StudentExamsScreen} options={{ title: 'Exams' }} />
+        <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+        <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Profile' }} />
         <Stack.Screen name="HelpSupport" component={HelpSupportScreen} />
         <Stack.Screen name="TeacherAttendance" component={TeacherAttendanceScreen} options={{ title: 'Attendance' }} />
+        <Stack.Screen name="TeacherTimetable" component={TimetableManageScreen} options={{ title: 'Timetable' }} />
         <Stack.Screen name="TeacherAnnouncement" component={TeacherAnnouncementScreen} options={{ title: 'Announcement' }} />
         <Stack.Screen name="TeacherExamBuilder" component={TeacherExamBuilderScreen} options={{ title: 'Exam Builder' }} />
         <Stack.Screen name="AdminReports" component={AdminReportsScreen} options={{ title: 'Monthly Reports' }} />
