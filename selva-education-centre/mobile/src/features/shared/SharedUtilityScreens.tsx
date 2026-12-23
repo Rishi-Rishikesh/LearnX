@@ -9,16 +9,16 @@ import { operationsApi } from '../../api/endpoints';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
 import { NotificationPriority } from '../../types/domain';
+import { resolveNotificationNavigationTarget } from '../../utils/notificationDeepLink';
 
-const PRIORITY_COLOR: Record<NotificationPriority, string> = {
-  MEDIUM: '#2563EB', // Blue
-  IMPORTANT: '#F97316', // Orange
-  HIGHEST: '#DC2626', // Red
-};
-
-export const NotificationsScreen: React.FC = () => {
+export const NotificationsScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { t } = useTranslation();
   const { palette } = useTheme();
+  const priorityColors: Record<NotificationPriority, string> = {
+    MEDIUM: palette.info,
+    IMPORTANT: palette.warning,
+    HIGHEST: palette.danger,
+  };
   const lang = usePreferencesStore((s) => s.language);
   const qc = useQueryClient();
   const [priorityFilter, setPriorityFilter] = useState<NotificationPriority | undefined>(undefined);
@@ -87,15 +87,15 @@ export const NotificationsScreen: React.FC = () => {
         {unread ? (
           <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
             {unread.unreadCount} unread ·{' '}
-            <Text style={{ color: PRIORITY_COLOR.HIGHEST, fontWeight: '700' }}>
+            <Text style={{ color: priorityColors.HIGHEST, fontWeight: '700' }}>
               {unread.byPriority.HIGHEST} Highest
             </Text>{' '}
             ·{' '}
-            <Text style={{ color: PRIORITY_COLOR.IMPORTANT, fontWeight: '700' }}>
+            <Text style={{ color: priorityColors.IMPORTANT, fontWeight: '700' }}>
               {unread.byPriority.IMPORTANT} Important
             </Text>{' '}
             ·{' '}
-            <Text style={{ color: PRIORITY_COLOR.MEDIUM, fontWeight: '700' }}>
+            <Text style={{ color: priorityColors.MEDIUM, fontWeight: '700' }}>
               {unread.byPriority.MEDIUM} Medium
             </Text>
           </Text>
@@ -105,7 +105,7 @@ export const NotificationsScreen: React.FC = () => {
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
         {([undefined, 'HIGHEST', 'IMPORTANT', 'MEDIUM'] as Array<NotificationPriority | undefined>).map((key) => {
           const active = priorityFilter === key;
-          const color = key ? PRIORITY_COLOR[key] : palette.accent;
+          const color = key ? priorityColors[key] : palette.accent;
           return (
             <Pressable
               key={key ?? 'ALL'}
@@ -131,7 +131,12 @@ export const NotificationsScreen: React.FC = () => {
       {data && data.length === 0 ? <StateNotice title={t('common.noData')} /> : null}
 
       {data?.map((n) => {
-        const pColor = n.priorityColor || PRIORITY_COLOR[n.priority] || PRIORITY_COLOR.MEDIUM;
+        const pColor = n.priorityColor || priorityColors[n.priority] || priorityColors.MEDIUM;
+        const navTarget = resolveNotificationNavigationTarget({
+          referenceType: n.referenceType,
+          referenceId: n.referenceId,
+          type: n.type,
+        });
         return (
           <AppCard
             glass
@@ -150,6 +155,19 @@ export const NotificationsScreen: React.FC = () => {
             </View>
             <Text style={[typography.h3, { color: palette.textPrimary }]}>{pickLocalized(lang, n.titleEn, n.titleTa)}</Text>
             <Text style={[typography.body, { color: palette.textSecondary, marginTop: 4 }]}>{pickLocalized(lang, n.bodyEn, n.bodyTa)}</Text>
+            {navTarget ? (
+              <Pressable
+                onPress={() => {
+                  if (!n.isRead) markOne.mutate(n.id);
+                  navigation?.navigate(navTarget.screen, navTarget.params);
+                }}
+                style={[styles.deepLinkBtn, { borderColor: palette.accent, backgroundColor: palette.accentSoft }]}
+              >
+                <Text style={[typography.caption, { color: palette.accent, fontWeight: '700' }]}>
+                  {navTarget.actionLabel} →
+                </Text>
+              </Pressable>
+            ) : null}
             <View style={[styles.rowBetween, { marginTop: spacing.xs }]}>
               <Text style={[typography.caption, { color: n.isRead ? palette.textSecondary : palette.accent }]}>
                 {n.isRead ? 'Read' : 'Tap to mark read'}
@@ -284,5 +302,13 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 10,
     fontWeight: '700',
+  },
+  deepLinkBtn: {
+    alignSelf: 'flex-start',
+    marginTop: spacing.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radii.pill,
+    borderWidth: 1,
   },
 });

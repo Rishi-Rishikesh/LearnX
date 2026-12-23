@@ -17,17 +17,15 @@ import {
   StateNotice,
 } from '../../components/ui/Primitives';
 import { SelectDropdown } from '../../components/ui/Pickers';
+import { CoverageSelector, type CoverageValue } from '../../components/assessment/CoverageSelector';
+import { AddLearningMaterialForm } from '../../components/content/AddLearningMaterialForm';
+import { ContentDashboardList } from '../../components/content/ContentDashboardList';
 import { useAuthStore } from '../../store/authStore';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
-import { assessmentsApi, assignmentsApi, contentApi, examsApi, operationsApi } from '../../api/endpoints';
-import { AssignmentWorkCategory, MaterialCategory } from '../../types/domain';
-import {
-  downloadExamReport,
-  pickDocumentForUpload,
-  PickedDocumentFile,
-  uploadFileToStorage,
-} from '../../utils/fileManager';
+import { assessmentsApi, assignmentsApi, examsApi, operationsApi } from '../../api/endpoints';
+import { AssignmentWorkCategory, LearningMaterial } from '../../types/domain';
+import { downloadExamReport } from '../../utils/fileManager';
 
 export const TeacherDashboardScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { t } = useTranslation();
@@ -38,8 +36,6 @@ export const TeacherDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
 
   return (
     <ScreenContainer>
-      <BrandHeader subtitle={user?.teacher?.employeeNumber || 'Faculty Dashboard'} />
-
       <View style={{ marginBottom: spacing.xs }}>
         <Text style={[typography.body, { color: palette.textSecondary }]}>Welcome,</Text>
         <Text style={[typography.display, { color: palette.textPrimary }]}>{user?.fullName}</Text>
@@ -81,198 +77,37 @@ export const TeacherDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
   );
 };
 
-export const TeacherContentScreen: React.FC = () => {
+export const TeacherContentScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { t } = useTranslation();
   const { palette } = useTheme();
-  const user = useAuthStore((s) => s.user);
-  const lang = usePreferencesStore((s) => s.language);
-  const qc = useQueryClient();
-
-  const firstAssignment = user?.teacher?.teacherAssignments?.[0];
-  const [selectedAssignmentId, setSelectedAssignmentId] = useState(firstAssignment?.id ?? '');
-  const activeAssignment =
-    user?.teacher?.teacherAssignments?.find((a) => a.id === selectedAssignmentId) ?? firstAssignment;
-
-  const [titleEn, setTitleEn] = useState('');
-  const [titleTa, setTitleTa] = useState('');
-  const [bodyEn, setBodyEn] = useState('');
-  const [bodyTa, setBodyTa] = useState('');
-  const [videoUrl, setVideoUrl] = useState('');
-  const [category, setCategory] = useState<MaterialCategory>('NOTES');
-  const [pickedFile, setPickedFile] = useState<PickedDocumentFile | null>(null);
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const { data: myMaterials } = useQuery({
-    queryKey: ['teacher-materials'],
-    queryFn: () => contentApi.list(),
-  });
-
-  const togglePublish = useMutation({
-    mutationFn: ({ id, isPublished }: { id: string; isPublished: boolean }) => contentApi.setPublish(id, isPublished),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['teacher-materials'] }),
-  });
-
-  const createMutation = useMutation({
-    mutationFn: async () => {
-      const created = await contentApi.create({
-        gradeId: activeAssignment!.grade.id,
-        subjectId: activeAssignment!.subject.id,
-        titleEn: titleEn.trim(),
-        titleTa: (titleTa || titleEn).trim(),
-        bodyEn: bodyEn.trim(),
-        bodyTa: (bodyTa || bodyEn).trim(),
-        category,
-        videoUrl: videoUrl.trim() || undefined,
-        submitForApproval: true,
-      });
-
-      if (pickedFile && created?.id) {
-        setUploadPct(0);
-        const uploaded = await uploadFileToStorage({
-          fileUri: pickedFile.uri,
-          originalName: pickedFile.name,
-          mimeType: pickedFile.mimeType,
-          sizeBytes: pickedFile.sizeBytes,
-          scope: 'MATERIAL',
-          gradeId: activeAssignment!.grade.id,
-          subjectId: activeAssignment!.subject.id,
-          onProgress: (frac) => setUploadPct(Math.round(frac * 100)),
-        });
-        await contentApi.attachFile(created.id, {
-          objectId: uploaded.objectId,
-          titleEn: pickedFile.name,
-        });
-      }
-      return created;
-    },
-    onSuccess: () => {
-      setTitleEn('');
-      setTitleTa('');
-      setBodyEn('');
-      setBodyTa('');
-      setVideoUrl('');
-      setPickedFile(null);
-      setUploadPct(null);
-      setStatusMsg({ ok: true, text: 'Material submitted successfully.' });
-      qc.invalidateQueries({ queryKey: ['teacher-materials'] });
-    },
-    onError: (err: any) => {
-      setUploadPct(null);
-      const msg = err?.response?.data?.error?.message || err?.message || t('common.errorGeneric');
-      setStatusMsg({ ok: false, text: msg });
-    },
-  });
+  const [editingMaterial, setEditingMaterial] = useState<LearningMaterial | null>(null);
 
   return (
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('teacher.uploadContent')}</Text>
 
-      <View style={styles.chipRow}>
-        {user?.teacher?.teacherAssignments?.map((a) => {
-          const active = a.id === activeAssignment?.id;
-          return (
-            <Pressable
-              key={a.id}
-              onPress={() => setSelectedAssignmentId(a.id)}
-              style={[
-                styles.chip,
-                { backgroundColor: active ? palette.accent : palette.surface, borderColor: palette.borderStrong },
-              ]}
-            >
-              <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
-                {pickLocalized(lang, a.grade.nameEn, a.grade.nameTa)} · {a.subject.code}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      {navigation ? (
+        <AppButton
+          title="Open Structured Lesson Builder →"
+          variant="outline"
+          onPress={() => navigation.navigate('TeacherLessonBuilder')}
+          style={{ marginBottom: spacing.sm }}
+        />
+      ) : null}
 
-      {activeAssignment ? (
-        <AppCard>
-          <View style={styles.chipRow}>
-            {(['NOTES', 'FORMULA', 'TOPIC_LESSON', 'PRACTICAL', 'MODEL_PAPER', 'VIDEO_LESSON'] as MaterialCategory[]).map(
-              (cat) => (
-                <Pressable
-                  key={cat}
-                  onPress={() => setCategory(cat)}
-                  style={[
-                    styles.chip,
-                    { backgroundColor: category === cat ? palette.accent : palette.surface, borderColor: palette.border },
-                  ]}
-                >
-                  <Text style={[typography.caption, { color: category === cat ? palette.accentText : palette.textPrimary }]}>
-                    {cat}
-                  </Text>
-                </Pressable>
-              ),
-            )}
-          </View>
-          <AppInput label="Title (English)" value={titleEn} onChangeText={setTitleEn} />
-          <AppInput label="Title (Tamil)" value={titleTa} onChangeText={setTitleTa} />
-          <AppInput label="Lesson Notes (English)" value={bodyEn} onChangeText={setBodyEn} multiline />
-          <AppInput label="Lesson Notes (Tamil)" value={bodyTa} onChangeText={setBodyTa} multiline />
-          <AppInput label="Video URL (Optional)" value={videoUrl} onChangeText={setVideoUrl} autoCapitalize="none" />
-          <AppButton
-            title={pickedFile ? `Attached: ${pickedFile.name}` : 'Attach File (PDF/DOCX/PPTX/Image/Video)'}
-            variant="outline"
-            onPress={async () => {
-              const f = await pickDocumentForUpload();
-              if (f) setPickedFile(f);
-            }}
-            style={{ marginBottom: spacing.sm }}
-          />
-          {uploadPct != null ? (
-            <Text style={[typography.caption, { color: palette.accent, marginBottom: 8 }]}>
-              Uploading to Backblaze B2... {uploadPct}%
-            </Text>
-          ) : null}
-          {statusMsg ? (
-            <Text style={[typography.caption, { color: statusMsg.ok ? palette.success : palette.danger, marginBottom: 8 }]}>
-              {statusMsg.text}
-            </Text>
-          ) : null}
-          <AppButton
-            title={t('common.submit')}
-            onPress={() => {
-              if (!titleEn.trim()) {
-                setStatusMsg({ ok: false, text: 'Title (English) is required.' });
-                return;
-              }
-              createMutation.mutate();
-            }}
-            loading={createMutation.isPending}
-          />
-        </AppCard>
-      ) : (
-        <StateNotice title="No assigned classes yet" />
-      )}
+      <AddLearningMaterialForm
+        mode="teacher"
+        editingMaterial={editingMaterial}
+        onSaved={() => {
+          if (editingMaterial) setEditingMaterial(null);
+        }}
+        onCancelEdit={() => setEditingMaterial(null)}
+      />
 
-      <Text style={[typography.h2, { color: palette.textPrimary }]}>My Submissions</Text>
-      {myMaterials?.map((m) => (
-        <AppCard key={m.id}>
-          <View style={styles.rowBetween}>
-            <AppBadge label={m.approvalStatus} inverted={m.approvalStatus === 'PENDING'} />
-            <AppBadge label={m.isPublished === false ? 'UNPUBLISHED' : m.category} />
-          </View>
-          <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 6 }]}>
-            {pickLocalized(lang, m.titleEn, m.titleTa)}
-          </Text>
-          {m.rejectionReason ? (
-            <Text style={[typography.caption, { color: palette.danger, marginTop: 4 }]}>
-              Rejection: {m.rejectionReason}
-            </Text>
-          ) : null}
-          <View style={{ marginTop: spacing.sm }}>
-            <AppButton
-              title={m.isPublished === false ? 'Publish' : 'Unpublish'}
-              variant="outline"
-              onPress={() => togglePublish.mutate({ id: m.id, isPublished: m.isPublished === false })}
-              loading={togglePublish.isPending && togglePublish.variables?.id === m.id}
-            />
-          </View>
-        </AppCard>
-      ))}
+      <ContentDashboardList
+        mode="teacher"
+        onEdit={(material) => setEditingMaterial(material)}
+      />
     </ScreenContainer>
   );
 };
@@ -321,6 +156,13 @@ export const TeacherGradingScreen: React.FC = () => {
   const [titleEn, setTitleEn] = useState('');
   const [instructionsEn, setInstructionsEn] = useState('');
   const [workCategory, setWorkCategory] = useState<AssignmentWorkCategory>('HOMEWORK');
+  const [coverage, setCoverage] = useState<CoverageValue>({
+    coverageType: 'SUBJECT_WIDE',
+    visibilityScope: 'BOTH',
+    lessonIds: [],
+    chapterIds: [],
+    unitIds: [],
+  });
   const [isGraded, setIsGraded] = useState(true);
   const [allowLate, setAllowLate] = useState(true);
   const [draftParts, setDraftParts] = useState<Array<{ title: string; isRequired: boolean }>>([]);
@@ -479,6 +321,11 @@ export const TeacherGradingScreen: React.FC = () => {
         title: titleEn.trim(),
         instructions: instructionsEn.trim(),
         workCategory,
+        coverageType: coverage.coverageType,
+        visibilityScope: coverage.visibilityScope,
+        ...(coverage.lessonIds.length > 0 ? { lessonIds: coverage.lessonIds } : {}),
+        ...(coverage.chapterIds.length > 0 ? { chapterIds: coverage.chapterIds } : {}),
+        ...(coverage.unitIds.length > 0 ? { unitIds: coverage.unitIds } : {}),
         isGraded,
         allowLateSubmission: allowLate,
         isPublished: asgCanDirectPublish,
@@ -559,6 +406,15 @@ export const TeacherGradingScreen: React.FC = () => {
           </View>
           <AppInput label="Title" value={titleEn} onChangeText={setTitleEn} />
           <AppInput label="Instructions" value={instructionsEn} onChangeText={setInstructionsEn} multiline />
+
+          {asgGradeId && asgSubjectId ? (
+            <CoverageSelector
+              gradeId={asgGradeId}
+              subjectId={asgSubjectId}
+              value={coverage}
+              onChange={setCoverage}
+            />
+          ) : null}
 
           <View style={styles.rowBetween}>
             <Text style={[typography.body, { color: palette.textPrimary }]}>Graded Assignment</Text>

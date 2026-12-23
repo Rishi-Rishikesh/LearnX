@@ -14,10 +14,11 @@ import {
   StateNotice,
 } from '../../components/ui/Primitives';
 import { SelectDropdown, TimePickerBox } from '../../components/ui/Pickers';
+import { CoverageSelector, type CoverageValue } from '../../components/assessment/CoverageSelector';
 import { useAuthStore } from '../../store/authStore';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
-import { assessmentsApi, examsApi } from '../../api/endpoints';
+import { assessmentsApi, examsApi, lessonsApi } from '../../api/endpoints';
 import { pickDocumentForUpload, uploadFileToStorage } from '../../utils/fileManager';
 import type { ExamPolicyCategory, ResultReleaseMode } from '../../types/domain';
 
@@ -179,7 +180,39 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
   const [subB, setSubB] = useState('');
   const [subBMarks, setSubBMarks] = useState('3');
   const [pickedDiagram, setPickedDiagram] = useState<{ uri: string; name: string; mimeType: string } | null>(null);
+  const [qLessonIds, setQLessonIds] = useState<string[]>([]);
   const [qMessage, setQMessage] = useState<string | null>(null);
+
+  // Coverage selector state (shared Assessment -> Lesson/Chapter/Unit linking)
+  const [coverage, setCoverage] = useState<CoverageValue>({
+    coverageType: 'SUBJECT_WIDE',
+    visibilityScope: 'BOTH',
+    lessonIds: [],
+    chapterIds: [],
+    unitIds: [],
+  });
+
+  const { data: lessonHierarchy } = useQuery({
+    queryKey: ['lesson-hierarchy', gradeId, subjectId],
+    enabled: Boolean(gradeId && subjectId),
+    queryFn: () => lessonsApi.getHierarchy({ gradeId, subjectId }),
+  });
+
+  const availableLessons = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    if (Array.isArray(lessonHierarchy)) {
+      for (const syl of lessonHierarchy) {
+        for (const u of syl.units ?? []) {
+          for (const ch of u.chapters ?? []) {
+            for (const les of ch.lessons ?? []) {
+              out.push({ id: les.id, label: pickLocalized(lang, les.titleEn, les.titleTa) });
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }, [lessonHierarchy, lang]);
 
   // Submission / draft state
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -362,6 +395,7 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
             }
           : {}),
         ...(subParts ? { subQuestionsJson: subParts } : {}),
+        ...(qLessonIds.length > 0 ? { lessonIds: qLessonIds } : {}),
       };
 
       const created = await examsApi.createQuestion(payload);
@@ -379,6 +413,7 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
       setSubA('');
       setSubB('');
       setPickedDiagram(null);
+      setQLessonIds([]);
       setQMessage('Question saved and selected.');
       setSelectedQIds((p) => (p.includes(created.id) ? p : [...p, created.id]));
       qc.invalidateQueries({ queryKey: ['teacher-questions', gradeId, subjectId] });
@@ -412,6 +447,11 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
         examType: mapPolicyToExamType(policyCategory),
         policyCategoryKey: policyCategory,
         customCategory: policyCategory === 'CUSTOM' ? customCategory.trim() || null : null,
+        coverageType: coverage.coverageType,
+        visibilityScope: coverage.visibilityScope,
+        ...(coverage.lessonIds.length > 0 ? { lessonIds: coverage.lessonIds } : {}),
+        ...(coverage.chapterIds.length > 0 ? { chapterIds: coverage.chapterIds } : {}),
+        ...(coverage.unitIds.length > 0 ? { unitIds: coverage.unitIds } : {}),
         defaultMarkPerQuestion: defaultMarkNum,
         marksOverrides: Object.keys(overridesPayload).length > 0 ? overridesPayload : undefined,
         durationMinutes: Number(durationMinutes) || 30,
@@ -518,6 +558,15 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
               onChangeText={setInstructions}
               multiline
             />
+            {gradeId && subjectId ? (
+              <CoverageSelector
+                gradeId={gradeId}
+                subjectId={subjectId}
+                value={coverage}
+                hasExistingQuestions={selectedQIds.length > 0}
+                onChange={setCoverage}
+              />
+            ) : null}
           </AppCard>
 
           <AppCard>
@@ -778,6 +827,45 @@ export const TeacherExamBuilderScreen: React.FC<{ navigation?: any }> = () => {
             ) : (
               <AppInput label="Question Marks" value={qMarks} onChangeText={setQMarks} keyboardType="numeric" />
             )}
+
+            {availableLessons.length > 0 ? (
+              <View style={{ marginBottom: spacing.sm }}>
+                <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: 4 }]}>
+                  Tag Lessons (optional, supports multi-lesson mapping):
+                </Text>
+                <View style={styles.chipRow}>
+                  {availableLessons.map((les) => {
+                    const picked = qLessonIds.includes(les.id);
+                    return (
+                      <Pressable
+                        key={les.id}
+                        onPress={() =>
+                          setQLessonIds((prev) =>
+                            picked ? prev.filter((id) => id !== les.id) : [...prev, les.id],
+                          )
+                        }
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: picked ? palette.accentSoft : palette.surface,
+                            borderColor: picked ? palette.accent : palette.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            typography.caption,
+                            { color: picked ? palette.accent : palette.textPrimary, fontWeight: picked ? '700' : '400' },
+                          ]}
+                        >
+                          {picked ? '✓ ' : ''}{les.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
 
             {qMessage ? (
               <Text style={[typography.caption, { color: palette.accent, marginBottom: 6 }]}>{qMessage}</Text>

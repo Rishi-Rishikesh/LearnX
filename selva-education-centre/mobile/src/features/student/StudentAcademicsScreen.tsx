@@ -508,7 +508,7 @@ export const TimetableScreen: React.FC = () => {
       {sorted.map((entry: any) => {
         const isCancelled = entry.status === 'CANCELLED';
         const isRescheduled = entry.status === 'RESCHEDULED';
-        const statusColor = isCancelled ? '#DC2626' : isRescheduled ? '#F97316' : palette.accent;
+        const statusColor = isCancelled ? palette.danger : isRescheduled ? palette.warning : palette.accent;
         return (
           <AppCard glass key={entry.id} style={{ borderLeftWidth: 4, borderLeftColor: statusColor }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -533,13 +533,13 @@ export const TimetableScreen: React.FC = () => {
               {entry.startTime} – {entry.endTime} · {entry.teacher?.user?.fullName} {entry.room ? `· ${entry.room}` : ''}
             </Text>
             {isCancelled && entry.cancelReason ? (
-              <Text style={[typography.caption, { color: '#DC2626', marginTop: 4, fontWeight: '600' }]}>
+              <Text style={[typography.caption, { color: palette.danger, marginTop: 4, fontWeight: '600' }]}>
                 Cancelled: {entry.cancelReason}
                 {entry.cancelledDate ? ` (${String(entry.cancelledDate).slice(0, 10)})` : ''}
               </Text>
             ) : null}
             {isRescheduled && entry.rescheduledNote ? (
-              <Text style={[typography.caption, { color: '#F97316', marginTop: 4, fontWeight: '600' }]}>
+              <Text style={[typography.caption, { color: palette.warning, marginTop: 4, fontWeight: '600' }]}>
                 Note: {entry.rescheduledNote}
               </Text>
             ) : null}

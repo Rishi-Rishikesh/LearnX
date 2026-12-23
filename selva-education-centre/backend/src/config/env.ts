@@ -32,7 +32,12 @@ const envSchema = z.object({
   B2_MAX_FILE_SIZE_MB: z.coerce.number().positive().default(1024),
   B2_MULTIPART_THRESHOLD_MB: z.coerce.number().positive().default(100),
   B2_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().default(900),
-  // Cloudflare R2 (legacy optional fallback)
+  // Cloudflare R2 (deferred by default until R2_ENABLED=true)
+  R2_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .default('false')
+    .transform((v) => v === 'true'),
   R2_ACCOUNT_ID: z.string().optional().default(''),
   R2_ACCESS_KEY_ID: z.string().optional().default(''),
   R2_SECRET_ACCESS_KEY: z.string().optional().default(''),
@@ -52,6 +57,14 @@ const envSchema = z.object({
   CLOUDINARY_API_KEY: z.string().optional().default(''),
   CLOUDINARY_API_SECRET: z.string().optional().default(''),
   CLOUDINARY_MAX_AVATAR_MB: z.coerce.number().positive().default(5),
+  // SMTP & Registration Security (optional; falls back to safe dev console notice when SMTP_HOST is empty)
+  SMTP_HOST: z.string().optional().default(''),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_USER: z.string().optional().default(''),
+  SMTP_PASS: z.string().optional().default(''),
+  SMTP_FROM: z.string().optional().default('Selva Education Centre <no-reply@selvaeducation.lk>'),
+  EMAIL_OTP_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  APPLICATION_TOKEN_EXPIRES_IN: z.string().default('2h'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -71,6 +84,57 @@ if (parsed.data.STORAGE_DRIVER === 'b2') {
   if (missing.length > 0) {
     console.error('Missing required Backblaze B2 environment variables:', missing);
     throw new Error(`Backblaze B2 configuration incomplete. Missing: ${missing.join(', ')}`);
+  }
+}
+
+function isValidEndpointUrl(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^["']|["']$/g, '');
+  if (!cleaned) return false;
+  const normalized = /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    if (/[<>\s]/.test(normalized)) return false;
+    const url = new URL(normalized);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+if (
+  parsed.data.NODE_ENV !== 'test' &&
+  (parsed.data.STORAGE_DRIVER === 'r2' || parsed.data.STORAGE_DRIVER === 's3')
+) {
+  if (!parsed.data.R2_ENABLED) {
+    const b2Ready =
+      Boolean(parsed.data.B2_BUCKET_NAME.trim()) &&
+      Boolean(parsed.data.B2_REGION.trim()) &&
+      Boolean(parsed.data.B2_KEY_ID.trim()) &&
+      Boolean(parsed.data.B2_APPLICATION_KEY.trim()) &&
+      isValidEndpointUrl(parsed.data.B2_ENDPOINT);
+    const fallbackDriver = b2Ready ? 'b2' : 'local';
+    console.warn(
+      `Cloudflare R2 is deferred (R2_ENABLED is not true); using STORAGE_DRIVER=${fallbackDriver} instead.`,
+    );
+    parsed.data.STORAGE_DRIVER = fallbackDriver;
+  } else {
+    const missing: string[] = [];
+    if (!parsed.data.R2_BUCKET_NAME.trim()) missing.push('R2_BUCKET_NAME');
+    if (!parsed.data.R2_ACCESS_KEY_ID.trim()) missing.push('R2_ACCESS_KEY_ID');
+    if (!parsed.data.R2_SECRET_ACCESS_KEY.trim()) missing.push('R2_SECRET_ACCESS_KEY');
+    if (!parsed.data.R2_ENDPOINT.trim() && !parsed.data.R2_ACCOUNT_ID.trim()) {
+      missing.push('R2_ENDPOINT or R2_ACCOUNT_ID');
+    }
+    if (missing.length > 0) {
+      console.error('Missing required Cloudflare R2 environment variables:', missing);
+      throw new Error(`Cloudflare R2 configuration incomplete. Missing: ${missing.join(', ')}`);
+    }
+    const rawEndpoint =
+      parsed.data.R2_ENDPOINT.trim().replace(/^["']|["']$/g, '') ||
+      `https://${parsed.data.R2_ACCOUNT_ID.trim().replace(/^["']|["']$/g, '')}.r2.cloudflarestorage.com`;
+    if (!isValidEndpointUrl(rawEndpoint)) {
+      console.error('Invalid Cloudflare R2 endpoint URL syntax (check R2_ENDPOINT / R2_ACCOUNT_ID).');
+      throw new Error('Cloudflare R2 endpoint URL is invalid. Use a valid https:// URL without quotes or placeholders.');
+    }
   }
 }
 

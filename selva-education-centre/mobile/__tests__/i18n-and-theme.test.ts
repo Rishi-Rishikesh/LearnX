@@ -27,13 +27,28 @@ describe('Selva Education Centre Mobile Foundation', () => {
     expect(pickLocalized('TA', 'Mathematics', null)).toBe('Mathematics');
   });
 
-  it('enforces White, Black, Orange, and Teal (Recommended) design tokens', () => {
+  it('enforces Charcoal & Crimson (Recommended) plus White, Orange, and Teal design tokens', () => {
     expect(whitePalette.background).toBe('#FFFFFF');
     expect(whitePalette.textPrimary).toBe('#111827');
     expect(lightPalette).toBe(whitePalette);
 
-    expect(blackPalette.background).toBe('#111827');
-    expect(blackPalette.textPrimary).toBe('#F9FAFB');
+    expect(blackPalette.background).toBe('#151923');
+    expect(blackPalette.backgroundSecondary).toBe('#1B2230');
+    expect(blackPalette.surface).toBe('#222A38');
+    expect(blackPalette.surfaceElevated).toBe('#293244');
+    expect(blackPalette.accent).toBe('#DC3545');
+    expect(blackPalette.accentBright).toBe('#F05A67');
+    expect(blackPalette.accentSoft).toBe('#3A2029');
+    expect(blackPalette.textPrimary).toBe('#F1F3F5');
+    expect(blackPalette.textSecondary).toBe('#9AA4B2');
+    expect(blackPalette.textMuted).toBe('#778397');
+    expect(blackPalette.textDisabled).toBe('#626D7D');
+    expect(blackPalette.border).toBe('#354052');
+    expect(blackPalette.divider).toBe('#2B3443');
+    expect(blackPalette.success).toBe('#2EAD78');
+    expect(blackPalette.warning).toBe('#E6A23C');
+    expect(blackPalette.danger).toBe('#E05252');
+    expect(blackPalette.info).toBe('#4B9DE8');
     expect(darkPalette).toBe(blackPalette);
 
     expect(orangePalette.background).toBe('#FFF7ED');

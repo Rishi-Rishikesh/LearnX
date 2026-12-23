@@ -17,9 +17,9 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  palette: tealPalette,
-  themeName: 'teal',
-  isDark: false,
+  palette: blackPalette,
+  themeName: 'black',
+  isDark: true,
 });
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

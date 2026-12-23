@@ -104,19 +104,27 @@ export async function downloadMaterialFile(options: {
   const baseUrl = normalizeApiBaseUrl(apiBaseUrl);
   const token = getInMemoryAccessToken();
 
-  // Prefer signed R2/local download URL; fall back to authenticated stream endpoint.
+  // Prefer signed Backblaze B2 / R2 / local download URL; fall back to authenticated stream endpoint only on transport failure.
   let downloadUrl = `${baseUrl}/content/${materialId}/files/${fileId}/download`;
   let headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   let resolvedMime = resolveMimeType(originalName, mimeType);
 
   try {
     const signed = await contentApi.getFileDownloadUrl(materialId, fileId);
-    if (signed?.url) {
-      downloadUrl = signed.url;
+    const resolvedSignedUrl = signed?.downloadUrl || signed?.url;
+    if (resolvedSignedUrl) {
+      downloadUrl = resolvedSignedUrl;
       headers = {};
       if (signed.mimeType) resolvedMime = signed.mimeType;
     }
-  } catch {
+  } catch (err: any) {
+    const status = err?.response?.status;
+    if (status === 403) {
+      throw new Error('You do not have permission to download this file.');
+    }
+    if (status === 404) {
+      throw new Error('This file is no longer available on the server.');
+    }
     // Fallback to authenticated direct download endpoint.
   }
 
@@ -150,7 +158,11 @@ export async function downloadMaterialFile(options: {
   throw lastError instanceof Error ? lastError : new Error('Download failed');
 }
 
-export async function downloadMaterialPdf(materialId: string, fileId: string): Promise<string> {
+export async function downloadMaterialPdf(
+  materialId: string,
+  fileId: string,
+  onProgress?: (fraction: number) => void,
+): Promise<string> {
   await ensurePdfDir();
   const localPath = getLocalPdfPath(fileId);
   const res = await downloadMaterialFile({
@@ -158,6 +170,7 @@ export async function downloadMaterialPdf(materialId: string, fileId: string): P
     fileId,
     originalName: `${fileId}.pdf`,
     mimeType: 'application/pdf',
+    onProgress,
   });
   await FileSystem.copyAsync({ from: res.uri, to: localPath });
   return localPath;
@@ -181,6 +194,31 @@ export async function openLocalFile(filePath: string, mimeType?: string | null):
 
 export async function openLocalPdf(filePath: string): Promise<void> {
   return openLocalFile(filePath, 'application/pdf');
+}
+
+export async function saveOrShareLocalFile(filePath: string, mimeType?: string | null): Promise<void> {
+  const resolvedMime = resolveMimeType(filePath, mimeType);
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(filePath, { mimeType: resolvedMime });
+    return;
+  }
+  await openLocalFile(filePath, resolvedMime);
+}
+
+export async function downloadRemoteUrlToPhone(options: {
+  url: string;
+  cacheKey: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+}): Promise<string> {
+  const dl = await downloadSignedFile({
+    signedUrl: options.url,
+    cacheKey: options.cacheKey,
+    fileName: options.fileName,
+    mimeType: options.mimeType,
+  });
+  await saveOrShareLocalFile(dl.uri, dl.mimeType);
+  return dl.uri;
 }
 
 /**

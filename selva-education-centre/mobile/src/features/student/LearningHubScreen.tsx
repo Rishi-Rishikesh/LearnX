@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import Svg, { Defs, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
@@ -15,40 +15,33 @@ import {
   SkeletonCard,
   StateNotice,
 } from '../../components/ui/Primitives';
-import { academicsApi, contentApi } from '../../api/endpoints';
+import { RichContentRenderer } from '../../components/lesson/RichContentRenderer';
+import {
+  formatFileSize,
+  getMaterialCategoryLabel,
+  MATERIAL_CATEGORY_OPTIONS,
+} from '../../components/content/materialFormUtils';
+import { academicsApi, contentApi, lessonsApi } from '../../api/endpoints';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { pickLocalized } from '../../i18n';
 import { LearningMaterial, MaterialCategory, MaterialFile } from '../../types/domain';
 import {
   downloadMaterialFile,
   downloadMaterialPdf,
+  downloadRemoteUrlToPhone,
   getLocalMaterialFilePath,
   getLocalPdfPath,
   isMaterialFileDownloaded,
   isPdfDownloaded,
-  openLocalFile,
+  saveOrShareLocalFile,
 } from '../../utils/fileManager';
-
-const MATH_CATEGORIES: MaterialCategory[] = [
-  'TOPIC_LESSON',
-  'NOTES',
-  'FORMULA',
-  'QUICK_MATH',
-  'MENTAL_MATH',
-  'IQ',
-  'MATH_TRICK',
-  'STEP_SOLUTION',
-  'PRACTICE',
-];
-
-const SCIENCE_CATEGORIES: MaterialCategory[] = [
-  'TOPIC_LESSON',
-  'NOTES',
-  'DIAGRAM',
-  'VIDEO_LESSON',
-  'PRACTICAL',
-  'MODEL_PAPER',
-];
+import {
+  FileActionIcons,
+  isImageFile,
+  isInAppViewableFile,
+  isPdfFile,
+} from '../../components/media/FileActionIcons';
+import { getMaterialStudyStatus, isInlineImageFile } from '../../utils/videoHelpers';
 
 export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: { initialSubjectCode?: string } } }> = ({
   navigation,
@@ -59,6 +52,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
   const lang = usePreferencesStore((s) => s.language);
 
   const [subjectCode, setSubjectCode] = useState<string>(route?.params?.initialSubjectCode || '');
+  const [selectedUnitId, setSelectedUnitId] = useState<string | undefined>(undefined);
   const [selectedModuleId, setSelectedModuleId] = useState<string | undefined>(undefined);
   const [selectedTopicId, setSelectedTopicId] = useState<string | undefined>(undefined);
   const [selectedCategory, setSelectedCategory] = useState<MaterialCategory | undefined>(undefined);
@@ -67,13 +61,14 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
   useEffect(() => {
     if (route?.params?.initialSubjectCode) {
       setSubjectCode(route.params.initialSubjectCode);
+      setSelectedUnitId(undefined);
       setSelectedModuleId(undefined);
       setSelectedTopicId(undefined);
       setSelectedCategory(undefined);
     }
   }, [route?.params?.initialSubjectCode]);
 
-  const { data: subjects } = useQuery({ queryKey: ['subjects'], queryFn: academicsApi.getSubjects });
+  const { data: subjects } = useQuery({ queryKey: ['subjects'], queryFn: () => academicsApi.getSubjects() });
   const activeSubject =
     (subjectCode
       ? subjects?.find(
@@ -86,6 +81,28 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
     enabled: Boolean(activeSubject?.id),
     queryFn: () => academicsApi.getLearningTree({ subjectId: activeSubject!.id }),
   });
+
+  const { data: lessonHierarchy } = useQuery({
+    queryKey: ['lesson-hierarchy', activeSubject?.id],
+    enabled: Boolean(activeSubject?.id),
+    queryFn: () => lessonsApi.getHierarchy({ subjectId: activeSubject!.id }),
+  });
+
+  const { data: recommendations } = useQuery({
+    queryKey: ['lesson-recommendations'],
+    queryFn: () => lessonsApi.getRecommendations(),
+  });
+
+  const units = useMemo(() => {
+    if (!Array.isArray(lessonHierarchy)) return [];
+    const list: Array<{ id: string; titleEn: string; titleTa: string }> = [];
+    for (const syl of lessonHierarchy) {
+      for (const u of syl.units ?? []) {
+        list.push({ id: u.id, titleEn: u.titleEn, titleTa: u.titleTa });
+      }
+    }
+    return list;
+  }, [lessonHierarchy]);
 
   const modules = learningTree?.[0]?.modules ?? [];
   const activeModule = modules.find((m) => m.id === selectedModuleId);
@@ -101,11 +118,12 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
   });
 
   const { data: listMaterials, isLoading: listLoading, isError, refetch } = useQuery({
-    queryKey: ['learning-materials', activeSubject?.id, selectedModuleId, selectedTopicId, selectedCategory],
+    queryKey: ['learning-materials', activeSubject?.id, selectedUnitId, selectedModuleId, selectedTopicId, selectedCategory],
     enabled: Boolean(activeSubject?.id) && !isCrossSearch,
     queryFn: () =>
       contentApi.list({
         subjectId: activeSubject!.id,
+        unitId: selectedUnitId,
         moduleId: selectedModuleId,
         topicId: selectedTopicId,
         category: selectedCategory,
@@ -115,8 +133,6 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
   const materials = isCrossSearch ? searchResults?.materials : listMaterials;
   const isLoading = isCrossSearch ? searchLoading : listLoading;
 
-  const categories = activeSubject?.code?.toUpperCase().startsWith('SCI') ? SCIENCE_CATEGORIES : MATH_CATEGORIES;
-  const catPrefix = activeSubject?.code?.toUpperCase().startsWith('SCI') ? 'scienceCategories' : 'mathCategories';
   const isScience = activeSubject?.code?.toUpperCase().startsWith('SCI') ?? false;
   const bannerTheme = isScience ? palette.scienceHero : palette.mathHero;
   const bannerGradId = `learnHeroGrad-${isScience ? 'sci' : 'math'}-${palette.name}`;
@@ -136,6 +152,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
           activeKey={activeSubject?.code ?? subjectCode}
           onSelect={(code) => {
             setSubjectCode(code);
+            setSelectedUnitId(undefined);
             setSelectedModuleId(undefined);
             setSelectedTopicId(undefined);
             setSelectedCategory(undefined);
@@ -150,6 +167,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
                 key={sub.id}
                 onPress={() => {
                   setSubjectCode(sub.code);
+                  setSelectedUnitId(undefined);
                   setSelectedModuleId(undefined);
                   setSelectedTopicId(undefined);
                   setSelectedCategory(undefined);
@@ -218,6 +236,131 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
       ) : null}
 
       <AppInput leftIcon="search" placeholder={t('common.search')} value={search} onChangeText={setSearch} />
+
+      {/* Transparent Rule-Based Learning Recommendations */}
+      {!isCrossSearch && Array.isArray(recommendations) && recommendations.length > 0 ? (
+        <AppCard glass>
+          <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 6 }]}>
+            Recommended for You
+          </Text>
+          {recommendations.slice(0, 3).map((rec: any, idx: number) => (
+            <Pressable
+              key={`${rec.type}-${rec.targetId}-${idx}`}
+              onPress={() =>
+                rec.targetType === 'LESSON'
+                  ? navigation.navigate('LessonDetail', { lessonId: rec.targetId })
+                  : navigation.navigate('Assignments')
+              }
+              style={{
+                paddingVertical: 6,
+                borderTopWidth: idx === 0 ? 0 : 1,
+                borderTopColor: palette.border,
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <Text style={[typography.bodyMedium, { color: palette.textPrimary, flex: 1 }]} numberOfLines={1}>
+                  {pickLocalized(lang, rec.titleEn, rec.titleTa)}
+                </Text>
+                <AppBadge label={rec.type.replace(/_/g, ' ')} />
+              </View>
+              <Text style={[typography.caption, { color: palette.textSecondary }]} numberOfLines={2}>
+                {rec.reason}
+              </Text>
+            </Pressable>
+          ))}
+        </AppCard>
+      ) : null}
+
+      {/* Structured Lessons Browser (Syllabus → Unit → Chapter → Lesson) */}
+      {!isCrossSearch && Array.isArray(lessonHierarchy) && lessonHierarchy.length > 0 ? (
+        <AppCard>
+          <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 6 }]}>
+            Structured Lessons
+          </Text>
+          {lessonHierarchy.map((syl: any) => (
+            <View key={syl.id} style={{ gap: 6 }}>
+              {syl.units?.map((unit: any) => (
+                <View key={unit.id} style={{ gap: 4 }}>
+                  <Text style={[typography.caption, { color: palette.accent, fontWeight: '700' }]}>
+                    {pickLocalized(lang, unit.titleEn, unit.titleTa)}
+                  </Text>
+                  {unit.chapters?.map((ch: any) =>
+                    ch.lessons?.length ? (
+                      <View key={ch.id} style={{ gap: 4, paddingLeft: 8 }}>
+                        <Text style={[typography.caption, { color: palette.textSecondary, fontWeight: '600' }]}>
+                          {pickLocalized(lang, ch.titleEn, ch.titleTa)}
+                        </Text>
+                        {ch.lessons.map((les: any) => (
+                          <Pressable
+                            key={les.id}
+                            onPress={() => navigation.navigate('LessonDetail', { lessonId: les.id })}
+                            style={{
+                              paddingVertical: 8,
+                              paddingHorizontal: 10,
+                              borderWidth: 1,
+                              borderColor: palette.border,
+                              borderRadius: radii.sm,
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 8,
+                            }}
+                          >
+                            <Text style={[typography.bodyMedium, { color: palette.textPrimary, flex: 1 }]} numberOfLines={1}>
+                              {pickLocalized(lang, les.titleEn, les.titleTa)}
+                            </Text>
+                            <AppBadge label={`${les.estimatedMinutes}m`} />
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : null,
+                  )}
+                </View>
+              ))}
+            </View>
+          ))}
+        </AppCard>
+      ) : null}
+
+      {/* Unit Filter Chips (Grade → Subject → Unit → Materials) */}
+      {!isCrossSearch && units.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+          <Pressable
+            onPress={() => setSelectedUnitId(undefined)}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: !selectedUnitId ? palette.accent : palette.surface,
+                borderColor: !selectedUnitId ? palette.accent : palette.border,
+              },
+            ]}
+          >
+            <Text style={[typography.caption, { color: !selectedUnitId ? palette.accentText : palette.textPrimary }]}>
+              All Units
+            </Text>
+          </Pressable>
+          {units.map((u) => {
+            const active = selectedUnitId === u.id;
+            return (
+              <Pressable
+                key={u.id}
+                onPress={() => setSelectedUnitId(u.id)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.accent : palette.surface,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
+              >
+                <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
+                  {pickLocalized(lang, u.titleEn, u.titleTa)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
 
       {/* Module Filter Chips (Subject → Grade → Module → Topic) */}
       {!isCrossSearch && modules.length > 0 ? (
@@ -305,7 +448,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
         </ScrollView>
       ) : null}
 
-      {/* Category Filter Chips */}
+      {/* Category Filter Chips (5 Unified Categories) */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
         <Pressable
           onPress={() => setSelectedCategory(undefined)}
@@ -313,7 +456,7 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
             styles.chip,
             {
               backgroundColor: !selectedCategory ? palette.accent : palette.surface,
-              borderColor: palette.border,
+              borderColor: !selectedCategory ? palette.accent : palette.border,
             },
           ]}
         >
@@ -321,22 +464,22 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
             {t('common.all')}
           </Text>
         </Pressable>
-        {categories.map((cat) => {
-          const active = selectedCategory === cat;
+        {MATERIAL_CATEGORY_OPTIONS.map((opt) => {
+          const active = selectedCategory === opt.value;
           return (
             <Pressable
-              key={cat}
-              onPress={() => setSelectedCategory(cat)}
+              key={opt.value}
+              onPress={() => setSelectedCategory(opt.value)}
               style={[
                 styles.chip,
                 {
                   backgroundColor: active ? palette.accent : palette.surface,
-                  borderColor: palette.border,
+                  borderColor: active ? palette.accent : palette.border,
                 },
               ]}
             >
               <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
-                {t(`${catPrefix}.${cat}`)}
+                {opt.label}
               </Text>
             </Pressable>
           );
@@ -353,27 +496,52 @@ export const LearningHubScreen: React.FC<{ navigation: any; route?: { params?: {
       {isError ? <StateNotice title={t('common.errorGeneric')} actionLabel={t('common.retry')} onAction={refetch} isError /> : null}
       {materials && materials.length === 0 ? <StateNotice title={t('common.noData')} /> : null}
 
-      {materials?.map((mat: LearningMaterial) => (
-        <AppCard glass key={mat.id} onPress={() => navigation.navigate('MaterialDetail', { materialId: mat.id })}>
-          <View style={styles.metaRow}>
-            <AppBadge label={mat.category} />
-            {mat.bookmarks && mat.bookmarks.length > 0 ? <AppBadge label={t('common.bookmarked')} inverted /> : null}
-          </View>
-          <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 8 }]}>
-            {pickLocalized(lang, mat.titleEn, mat.titleTa)}
-          </Text>
-          {mat.topic ? (
-            <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
-              {pickLocalized(lang, mat.topic.titleEn, mat.topic.titleTa)}
+      {materials?.map((mat: LearningMaterial) => {
+        const studyStatus = getMaterialStudyStatus(mat.views);
+        const catLabel = getMaterialCategoryLabel(mat.category, mat.customCategoryName);
+        const breadcrumb = [
+          mat.unit ? pickLocalized(lang, mat.unit.titleEn, mat.unit.titleTa) : null,
+          mat.module && !mat.unit ? pickLocalized(lang, mat.module.titleEn, mat.module.titleTa) : null,
+          mat.topic ? pickLocalized(lang, mat.topic.titleEn, mat.topic.titleTa) : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const fileCount = mat.files?.length ?? 0;
+        const hasVideo = mat.resourceFormat === 'VIDEO' || mat.files?.some((f) => f.fileType === 'VIDEO_LINK');
+
+        return (
+          <AppCard glass key={mat.id} onPress={() => navigation.navigate('MaterialDetail', { materialId: mat.id })}>
+            <View style={styles.metaWrap}>
+              <AppBadge label={catLabel} />
+              {mat.resourceFormat ? <AppBadge label={mat.resourceFormat} /> : null}
+              {mat.marks != null ? <AppBadge label={`${mat.marks} marks`} /> : null}
+              {studyStatus === 'COMPLETED' ? <AppBadge label="Completed ✓" inverted /> : null}
+              {studyStatus === 'VIEWED' ? <AppBadge label="Viewed" /> : null}
+              {mat.bookmarks && mat.bookmarks.length > 0 ? <AppBadge label={t('common.bookmarked')} inverted /> : null}
+            </View>
+            <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 8 }]}>
+              {pickLocalized(lang, mat.titleEn, mat.titleTa)}
             </Text>
-          ) : null}
-          {mat.descriptionEn ? (
-            <Text style={[typography.body, { color: palette.textSecondary, marginTop: 6 }]} numberOfLines={2}>
-              {pickLocalized(lang, mat.descriptionEn, mat.descriptionTa)}
-            </Text>
-          ) : null}
-        </AppCard>
-      ))}
+            {breadcrumb ? (
+              <Text style={[typography.caption, { color: palette.accent, marginTop: 2 }]}>
+                {breadcrumb}
+              </Text>
+            ) : null}
+            {mat.descriptionEn || mat.descriptionTa ? (
+              <Text style={[typography.body, { color: palette.textSecondary, marginTop: 6 }]} numberOfLines={2}>
+                {pickLocalized(lang, mat.descriptionEn ?? '', mat.descriptionTa ?? '')}
+              </Text>
+            ) : null}
+            {fileCount > 0 || hasVideo ? (
+              <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 6 }]}>
+                {hasVideo ? 'Includes video' : ''}
+                {hasVideo && fileCount > 0 ? ' · ' : ''}
+                {fileCount > 0 ? `${fileCount} attachment(s)` : ''}
+              </Text>
+            ) : null}
+          </AppCard>
+        );
+      })}
     </ScreenContainer>
   );
 };
@@ -387,6 +555,7 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
   const lang = usePreferencesStore((s) => s.language);
   const qc = useQueryClient();
   const { materialId } = route.params;
+  const viewedIdRef = useRef<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadPct, setDownloadPct] = useState<Record<string, number>>({});
   const [fileError, setFileError] = useState<string | null>(null);
@@ -396,7 +565,21 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
     queryFn: () => contentApi.getById(materialId),
   });
 
+  useEffect(() => {
+    if (!material?.id || viewedIdRef.current === material.id) return;
+    viewedIdRef.current = material.id;
+    contentApi
+      .recordView(material.id)
+      .then(() => {
+        qc.invalidateQueries({ queryKey: ['learning-materials'] });
+      })
+      .catch(() => {
+        // Non-blocking view telemetry.
+      });
+  }, [material?.id, qc]);
+
   const isBookmarked = Boolean(material?.bookmarks && material.bookmarks.length > 0);
+  const studyStatus = getMaterialStudyStatus(material?.views);
 
   const toggleBookmark = useMutation({
     mutationFn: () => (isBookmarked ? contentApi.removeBookmark(materialId) : contentApi.addBookmark(materialId)),
@@ -407,22 +590,92 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
     },
   });
 
-  const handleOpenFile = async (f: MaterialFile) => {
+  const markCompletedMutation = useMutation({
+    mutationFn: () => contentApi.recordView(materialId, true),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['material-detail', materialId] });
+      qc.invalidateQueries({ queryKey: ['learning-materials'] });
+    },
+  });
+
+  const [viewingId, setViewingId] = useState<string | null>(null);
+  const [fileSuccess, setFileSuccess] = useState<string | null>(null);
+
+  const handleViewFile = async (f: MaterialFile) => {
     setFileError(null);
-    setDownloadingId(f.id);
+    setFileSuccess(null);
+    setViewingId(f.id);
     try {
       const title = pickLocalized(lang, f.titleEn, f.titleTa);
-      if (f.fileType === 'PDF') {
+      if (isPdfFile({ fileType: f.fileType, mimeType: f.mimeType, fileName: f.originalName })) {
         const exists = await isPdfDownloaded(f.id);
-        const localPath = exists ? getLocalPdfPath(f.id) : await downloadMaterialPdf(materialId, f.id);
+        const localPath = exists
+          ? getLocalPdfPath(f.id)
+          : await downloadMaterialPdf(materialId, f.id, (frac) =>
+              setDownloadPct((p) => ({ ...p, [f.id]: Math.round(frac * 100) })),
+            );
         navigation.navigate('PdfViewer', { filePath: localPath, title });
+        return;
+      }
+
+      if (isImageFile({ fileType: f.fileType, mimeType: f.mimeType, fileName: f.originalName })) {
+        if (f.externalUrl) {
+          navigation.navigate('ImageViewer', {
+            uri: f.externalUrl,
+            title,
+            fileName: f.originalName,
+            mimeType: f.mimeType,
+          });
+          return;
+        }
+        const exists = await isMaterialFileDownloaded(f.id, f.originalName, f.mimeType);
+        const localPath = exists
+          ? getLocalMaterialFilePath(f.id, f.originalName, f.mimeType)
+          : (
+              await downloadMaterialFile({
+                materialId,
+                fileId: f.id,
+                originalName: f.originalName,
+                mimeType: f.mimeType,
+                onProgress: (frac) => setDownloadPct((p) => ({ ...p, [f.id]: Math.round(frac * 100) })),
+              })
+            ).uri;
+        navigation.navigate('ImageViewer', {
+          uri: localPath,
+          title,
+          fileName: f.originalName,
+          mimeType: f.mimeType,
+        });
+      }
+    } catch (err: any) {
+      setFileError(err?.message || 'Unable to open preview. Please check your connection and try again.');
+    } finally {
+      setViewingId(null);
+    }
+  };
+
+  const handleDownloadFile = async (f: MaterialFile) => {
+    setFileError(null);
+    setFileSuccess(null);
+    setDownloadingId(f.id);
+    try {
+      const displayName = pickLocalized(lang, f.titleEn, f.titleTa);
+      if (f.externalUrl && isImageFile({ fileType: f.fileType, mimeType: f.mimeType, fileName: f.originalName })) {
+        await downloadRemoteUrlToPhone({
+          url: f.externalUrl,
+          cacheKey: `mat-img-${f.id}`,
+          fileName: f.originalName || `${f.id}.jpg`,
+          mimeType: f.mimeType || 'image/jpeg',
+        });
+        setFileSuccess(`Downloaded ${displayName} successfully.`);
         return;
       }
 
       const exists = await isMaterialFileDownloaded(f.id, f.originalName, f.mimeType);
       if (exists) {
         const localPath = getLocalMaterialFilePath(f.id, f.originalName, f.mimeType);
-        await openLocalFile(localPath, f.mimeType);
+        setFileSuccess(`${displayName} is ready on your device.`);
+        await saveOrShareLocalFile(localPath, f.mimeType);
         return;
       }
 
@@ -433,9 +686,10 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
         mimeType: f.mimeType,
         onProgress: (frac) => setDownloadPct((p) => ({ ...p, [f.id]: Math.round(frac * 100) })),
       });
-      await openLocalFile(downloaded.uri, downloaded.mimeType);
-    } catch {
-      setFileError(t('common.errorGeneric'));
+      setFileSuccess(`Downloaded ${displayName} successfully.`);
+      await saveOrShareLocalFile(downloaded.uri, downloaded.mimeType);
+    } catch (err: any) {
+      setFileError(err?.message || 'Download failed. Please check your connection and tap again to retry.');
     } finally {
       setDownloadingId(null);
     }
@@ -450,10 +704,27 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
     );
   }
 
+  const catLabel = getMaterialCategoryLabel(material.category, material.customCategoryName);
+  const breadcrumb = [
+    material.grade ? pickLocalized(lang, material.grade.nameEn, material.grade.nameTa) : null,
+    material.subject ? pickLocalized(lang, material.subject.nameEn, material.subject.nameTa) : null,
+    material.unit ? pickLocalized(lang, material.unit.titleEn, material.unit.titleTa) : null,
+    material.chapter ? pickLocalized(lang, material.chapter.titleEn, material.chapter.titleTa) : null,
+    material.topic ? pickLocalized(lang, material.topic.titleEn, material.topic.titleTa) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const descriptionText = pickLocalized(lang, material.descriptionEn ?? '', material.descriptionTa ?? '');
+  const bodyText = pickLocalized(lang, material.bodyEn ?? '', material.bodyTa ?? '');
+
   return (
     <ScreenContainer>
       <View style={styles.metaRow}>
-        <AppBadge label={material.category} inverted />
+        <View style={[styles.metaWrap, { flex: 1 }]}>
+          <AppBadge label={catLabel} inverted />
+          {material.resourceFormat ? <AppBadge label={material.resourceFormat} /> : null}
+          {material.marks != null ? <AppBadge label={`${material.marks} marks`} /> : null}
+        </View>
         <AppButton
           title={isBookmarked ? t('common.bookmarked') : t('common.bookmark')}
           onPress={() => toggleBookmark.mutate()}
@@ -465,35 +736,103 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
       <Text style={[typography.h1, { color: palette.textPrimary }]}>
         {pickLocalized(lang, material.titleEn, material.titleTa)}
       </Text>
-      {material.topic ? (
+      {breadcrumb ? (
+        <Text style={[typography.caption, { color: palette.accent }]}>{breadcrumb}</Text>
+      ) : null}
+      {material.createdBy?.fullName ? (
         <Text style={[typography.caption, { color: palette.textSecondary }]}>
-          {pickLocalized(lang, material.topic.titleEn, material.topic.titleTa)}
+          By {material.createdBy.fullName}
         </Text>
       ) : null}
 
+      {material.lesson?.id ? (
+        <AppButton
+          title={`Open Linked Lesson: ${pickLocalized(lang, material.lesson.titleEn, material.lesson.titleTa)} →`}
+          variant="outline"
+          onPress={() => navigation.navigate('LessonDetail', { lessonId: material.lesson!.id })}
+        />
+      ) : null}
+
       <AppCard>
-        <Text style={[typography.body, { color: palette.textPrimary }]}>
-          {pickLocalized(lang, material.bodyEn || material.descriptionEn, material.bodyTa || material.descriptionTa)}
-        </Text>
+        {descriptionText ? (
+          <Text style={[typography.bodyMedium, { color: palette.textSecondary, marginBottom: bodyText ? spacing.sm : 0 }]}>
+            {descriptionText}
+          </Text>
+        ) : null}
+        {bodyText ? (
+          <RichContentRenderer sectionType="EXPLANATION" content={bodyText} />
+        ) : null}
+        {!descriptionText && !bodyText ? (
+          <Text style={[typography.body, { color: palette.textSecondary }]}>
+            See the attached learning resources below.
+          </Text>
+        ) : null}
       </AppCard>
 
       {fileError ? <StateNotice title={fileError} isError /> : null}
+      {fileSuccess ? (
+        <Text style={[typography.caption, { color: palette.success, fontWeight: '600', textAlign: 'center' }]}>
+          {fileSuccess}
+        </Text>
+      ) : null}
 
       {material.files?.map((f) => {
         const pct = downloadPct[f.id];
-        const sizeMb =
-          f.sizeBytes != null ? `${(Number(f.sizeBytes) / (1024 * 1024)).toFixed(1)} MB` : null;
+        const sizeLabel = formatFileSize(f.sizeBytes);
+        const inlineImage = isInlineImageFile(f);
+        const canViewInApp = isInAppViewableFile({
+          fileType: f.fileType,
+          mimeType: f.mimeType,
+          fileName: f.originalName,
+        });
         return (
           <AppCard glass key={f.id}>
-            <Text style={[typography.h3, { color: palette.textPrimary }]}>{pickLocalized(lang, f.titleEn, f.titleTa)}</Text>
-            <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: spacing.sm }]}>
-              {f.fileType}
-              {sizeMb ? ` · ${sizeMb}` : ''}
-              {downloadingId === f.id && pct != null ? ` · ${pct}%` : ''}
-            </Text>
-            {f.fileType === 'VIDEO_LINK' && f.externalUrl ? (
+            <View style={styles.metaRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>
+                  {pickLocalized(lang, f.titleEn, f.titleTa)}
+                </Text>
+                <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                  {f.fileType}
+                  {sizeLabel ? ` · ${sizeLabel}` : ''}
+                  {(downloadingId === f.id || viewingId === f.id) && pct != null ? ` · ${pct}%` : ''}
+                </Text>
+              </View>
+
+              {f.fileType !== 'VIDEO_LINK' ? (
+                <FileActionIcons
+                  canView={canViewInApp}
+                  onView={canViewInApp ? () => handleViewFile(f) : undefined}
+                  onDownload={() => handleDownloadFile(f)}
+                  viewLoading={viewingId === f.id}
+                  downloadLoading={downloadingId === f.id}
+                />
+              ) : null}
+            </View>
+
+            {(downloadingId === f.id || viewingId === f.id) && pct != null ? (
+              <View style={[styles.progressTrack, { backgroundColor: palette.border, marginTop: spacing.sm }]}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    { backgroundColor: palette.accent, width: `${Math.min(100, Math.max(0, pct))}%` },
+                  ]}
+                />
+              </View>
+            ) : null}
+
+            {inlineImage && f.externalUrl ? (
+              <Pressable onPress={() => handleViewFile(f)} style={{ marginTop: spacing.sm }}>
+                <Image
+                  source={{ uri: f.externalUrl }}
+                  style={styles.inlineImage}
+                  resizeMode="contain"
+                />
+              </Pressable>
+            ) : f.fileType === 'VIDEO_LINK' && f.externalUrl ? (
               <AppButton
                 title={t('common.watchVideo')}
+                style={{ marginTop: spacing.sm }}
                 onPress={() =>
                   navigation.navigate('VideoLesson', {
                     url: f.externalUrl!,
@@ -501,16 +840,23 @@ export const MaterialDetailScreen: React.FC<{ navigation: any; route: { params: 
                   })
                 }
               />
-            ) : (
-              <AppButton
-                title={f.fileType === 'PDF' ? t('common.viewPdf') : t('common.openFile')}
-                onPress={() => handleOpenFile(f)}
-                loading={downloadingId === f.id}
-              />
-            )}
+            ) : null}
           </AppCard>
         );
       })}
+
+      <AppCard>
+        <AppButton
+          title={studyStatus === 'COMPLETED' ? 'Completed ✓' : 'Mark as Completed'}
+          variant={studyStatus === 'COMPLETED' ? 'outline' : 'primary'}
+          onPress={() => markCompletedMutation.mutate()}
+          loading={markCompletedMutation.isPending}
+          disabled={studyStatus === 'COMPLETED'}
+        />
+        <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 6, textAlign: 'center' }]}>
+          Material progress is tracked independently of assignments and exams.
+        </Text>
+      </AppCard>
     </ScreenContainer>
   );
 };
@@ -560,5 +906,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: 'center',
   },
-  metaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  metaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
+  metaWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  progressTrack: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  progressFill: { height: 6, borderRadius: 3 },
+  inlineImage: { width: '100%', height: 220, borderRadius: radii.md },
 });

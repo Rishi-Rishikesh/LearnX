@@ -63,7 +63,7 @@ export const TimetableManageScreen: React.FC = () => {
   });
   const { data: allSubjects } = useQuery({
     queryKey: ['subjects'],
-    queryFn: academicsApi.getSubjects,
+    queryFn: () => academicsApi.getSubjects(),
     enabled: isAdmin,
   });
   const { data: allTeachers } = useQuery({
@@ -342,7 +342,7 @@ export const TimetableManageScreen: React.FC = () => {
       {sortedEntries.map((entry: any) => {
         const isCancelled = entry.status === 'CANCELLED';
         const isRescheduled = entry.status === 'RESCHEDULED';
-        const statusColor = isCancelled ? '#DC2626' : isRescheduled ? '#F97316' : palette.accent;
+        const statusColor = isCancelled ? palette.danger : isRescheduled ? palette.warning : palette.accent;
         return (
           <AppCard glass key={entry.id} style={{ borderLeftWidth: 4, borderLeftColor: statusColor }}>
             <View style={styles.rowBetween}>
@@ -369,7 +369,7 @@ export const TimetableManageScreen: React.FC = () => {
               {entry.room ? ` · ${entry.room}` : ''}
             </Text>
             {isCancelled && entry.cancelReason ? (
-              <Text style={[typography.caption, { color: '#DC2626', marginTop: 4, fontWeight: '600' }]}>
+              <Text style={[typography.caption, { color: palette.danger, marginTop: 4, fontWeight: '600' }]}>
                 Cancelled: {entry.cancelReason}
               </Text>
             ) : null}

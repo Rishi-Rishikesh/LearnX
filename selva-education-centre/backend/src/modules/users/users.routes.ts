@@ -9,6 +9,22 @@ import { authenticate } from '../../middleware/authenticate';
 import { authorizeRoles, getTeacherAssignedPairs } from '../../middleware/authorize';
 import { validateBody } from '../../middleware/validate';
 import { recordAuditLog } from '../audit/audit.service';
+import {
+  approveRegistrationApplication,
+  blockEmailAddress,
+  changeUserAccountStatus,
+  decideProfileChangeRequest,
+  getRegistrationApplicationDetail,
+  listBlockedEmails,
+  listProfileChangeRequests,
+  listRegistrationApplications,
+  rejectRegistrationApplication,
+  unblockEmailAddress,
+} from './adminRegistrations.service';
+import {
+  recordAdminUserChangesAndNotify,
+  revokeAllUserSessions,
+} from './userChangeAudit.service';
 
 const router = Router();
 router.use(authenticate);
@@ -30,19 +46,27 @@ const createStudentSchema = z.object({
 });
 
 const updateStudentSchema = z.object({
+  firstName: z.string().trim().min(1).max(80).optional(),
+  lastName: z.string().trim().min(1).max(80).optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
+  cityTown: z.string().trim().max(100).optional().nullable(),
   email: z.string().email().optional().nullable(),
   phone: z.string().max(30).optional().nullable(),
   preferredLanguage: z.nativeEnum(AppLanguage).optional(),
   gradeId: z.string().min(1).optional(),
+  schoolName: z.string().max(180).optional().nullable(),
   guardianName: z.string().max(120).optional().nullable(),
   guardianPhone: z.string().max(30).optional().nullable(),
+  emergencyContactName: z.string().max(120).optional().nullable(),
+  emergencyContactPhone: z.string().max(30).optional().nullable(),
   address: z.string().max(255).optional().nullable(),
   subjectIds: z.array(z.string().min(1)).optional(),
+  reason: z.string().max(500).optional(),
 });
 
 const studentSubjectsSchema = z.object({
   subjectIds: z.array(z.string().min(1)),
+  reason: z.string().max(500).optional(),
 });
 
 async function syncStudentSubjectsTx(
@@ -102,20 +126,40 @@ const createTeacherSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   phone: z.string().max(30).optional(),
   preferredLanguage: z.nativeEnum(AppLanguage).default(AppLanguage.EN),
-  employeeNumber: z.string().trim().min(2).max(40),
+  employeeNumber: z.string().trim().min(2).max(40).optional(),
   qualification: z.string().max(160).optional(),
   bioEn: z.string().max(2000).optional(),
   bioTa: z.string().max(2000).optional(),
+  assignments: z
+    .array(
+      z.object({
+        gradeId: z.string().min(1),
+        subjectId: z.string().min(1),
+      }),
+    )
+    .optional(),
 });
 
 const updateTeacherSchema = z.object({
+  firstName: z.string().trim().min(1).max(80).optional(),
+  lastName: z.string().trim().min(1).max(80).optional(),
   fullName: z.string().trim().min(2).max(120).optional(),
+  cityTown: z.string().trim().max(100).optional().nullable(),
   email: z.string().email().optional().nullable(),
   phone: z.string().max(30).optional().nullable(),
   preferredLanguage: z.nativeEnum(AppLanguage).optional(),
+  address: z.string().max(255).optional().nullable(),
+  teacherType: z.string().max(40).optional().nullable(),
+  schoolName: z.string().max(180).optional().nullable(),
+  employmentStatus: z.string().max(40).optional().nullable(),
+  teachingExperience: z.string().max(40).optional().nullable(),
   qualification: z.string().max(160).optional().nullable(),
+  educationalQualifications: z.string().max(1000).optional().nullable(),
+  professionalQualifications: z.string().max(1000).optional().nullable(),
+  monthlySalaryScale: z.string().max(120).optional().nullable(),
   bioEn: z.string().max(2000).optional().nullable(),
   bioTa: z.string().max(2000).optional().nullable(),
+  reason: z.string().max(500).optional(),
 });
 
 const assignTeacherSchema = z.object({
@@ -125,9 +169,14 @@ const assignTeacherSchema = z.object({
       subjectId: z.string().min(1),
     }),
   ),
+  reason: z.string().max(500).optional(),
 });
 
-const statusSchema = z.object({ isActive: z.boolean() });
+const statusSchema = z.object({
+  isActive: z.boolean().optional(),
+  accountStatus: z.nativeEnum(UserAccountStatus).optional(),
+  reason: z.string().max(500).optional(),
+});
 const resetPwdSchema = z.object({ newPassword: z.string().min(8).max(128) });
 
 // --- Students ---
@@ -248,6 +297,8 @@ router.post(
             phone: data.phone,
             role: UserRole.STUDENT,
             preferredLanguage: data.preferredLanguage,
+            isActive: true,
+            accountStatus: UserAccountStatus.ACTIVE,
             student: {
               create: {
                 admissionNumber,
@@ -361,8 +412,22 @@ router.patch(
     try {
       const id = String(req.params.id);
       const body = req.body as z.infer<typeof updateStudentSchema>;
-      const existing = await prisma.student.findUnique({ where: { id } });
+      const existing = await prisma.student.findUnique({
+        where: { id },
+        include: {
+          user: true,
+          grade: true,
+          studentSubjects: { where: { isActive: true }, include: { subject: true } },
+        },
+      });
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Student not found');
+
+      const computedFullName =
+        body.fullName ??
+        (body.firstName || body.lastName
+          ? `${body.firstName ?? existing.user?.firstName ?? ''} ${body.lastName ?? existing.user?.lastName ?? ''}`.trim() ||
+            undefined
+          : undefined);
 
       const updated = await prisma.$transaction(async (tx) => {
         const effectiveGradeId = body.gradeId ?? existing.gradeId;
@@ -370,12 +435,22 @@ router.patch(
           where: { id },
           data: {
             ...(body.gradeId !== undefined ? { grade: { connect: { id: body.gradeId } } } : {}),
+            ...(body.schoolName !== undefined ? { schoolName: body.schoolName } : {}),
             ...(body.guardianName !== undefined ? { guardianName: body.guardianName } : {}),
             ...(body.guardianPhone !== undefined ? { guardianPhone: body.guardianPhone } : {}),
+            ...(body.emergencyContactName !== undefined
+              ? { emergencyContactName: body.emergencyContactName }
+              : {}),
+            ...(body.emergencyContactPhone !== undefined
+              ? { emergencyContactPhone: body.emergencyContactPhone }
+              : {}),
             ...(body.address !== undefined ? { address: body.address } : {}),
             user: {
               update: {
-                ...(body.fullName !== undefined ? { fullName: body.fullName } : {}),
+                ...(body.firstName !== undefined ? { firstName: body.firstName } : {}),
+                ...(body.lastName !== undefined ? { lastName: body.lastName } : {}),
+                ...(computedFullName !== undefined ? { fullName: computedFullName } : {}),
+                ...(body.cityTown !== undefined ? { cityTown: body.cityTown } : {}),
                 ...(body.email !== undefined ? { email: body.email } : {}),
                 ...(body.phone !== undefined ? { phone: body.phone } : {}),
                 ...(body.preferredLanguage !== undefined ? { preferredLanguage: body.preferredLanguage } : {}),
@@ -403,6 +478,27 @@ router.patch(
         });
       });
 
+      await recordAdminUserChangesAndNotify({
+        targetUserId: existing.userId,
+        adminUserId: req.user!.id,
+        adminName: req.user!.fullName,
+        actionType: 'ADMIN_UPDATED_STUDENT',
+        reason: body.reason,
+        changes: [
+          { field: 'fullName', label: 'Full Name', previousValue: existing.user?.fullName, newValue: updated.user.fullName },
+          { field: 'email', label: 'Email', previousValue: existing.user?.email, newValue: updated.user.email },
+          { field: 'phone', label: 'Phone', previousValue: existing.user?.phone, newValue: updated.user.phone },
+          { field: 'grade', label: 'Grade', previousValue: existing.grade?.nameEn, newValue: updated.grade?.nameEn },
+          { field: 'address', label: 'Address', previousValue: existing.address, newValue: updated.address },
+          {
+            field: 'subjects',
+            label: 'Enrolled Subjects',
+            previousValue: existing.studentSubjects?.map((s) => s.subject?.nameEn).filter(Boolean),
+            newValue: updated.studentSubjects?.map((s) => s.subject?.nameEn).filter(Boolean),
+          },
+        ],
+      });
+
       await recordAuditLog({
         actorUserId: req.user!.id,
         action: 'STUDENT_UPDATED',
@@ -421,26 +517,32 @@ router.patch(
 router.patch(
   '/students/:id/status',
   authorizeRoles(UserRole.ADMIN),
-  validateBody(
-    z.object({
-      isActive: z.boolean().optional(),
-      accountStatus: z.nativeEnum(UserAccountStatus).optional(),
-    }),
-  ),
+  validateBody(statusSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const body = req.body as { isActive?: boolean; accountStatus?: UserAccountStatus };
+      const body = req.body as z.infer<typeof statusSchema>;
       const student = await prisma.student.findUnique({ where: { id } });
       if (!student) throw new AppError(404, 'NOT_FOUND', 'Student not found');
 
       const nextStatus: UserAccountStatus =
-        body.accountStatus ?? (body.isActive === false ? UserAccountStatus.INACTIVE : UserAccountStatus.ACTIVE);
+        body.accountStatus ?? (body.isActive === false ? UserAccountStatus.DEACTIVATED : UserAccountStatus.ACTIVE);
       const nextIsActive = nextStatus === UserAccountStatus.ACTIVE;
 
       await prisma.user.update({
         where: { id: student.userId },
         data: { isActive: nextIsActive, accountStatus: nextStatus },
+      });
+      if (!nextIsActive) {
+        await revokeAllUserSessions(student.userId);
+      }
+      await recordAdminUserChangesAndNotify({
+        targetUserId: student.userId,
+        adminUserId: req.user!.id,
+        adminName: req.user!.fullName,
+        actionType: `STUDENT_STATUS_${nextStatus}`,
+        reason: body.reason,
+        changes: [{ field: 'accountStatus', label: 'Account Status', newValue: nextStatus }],
       });
       await recordAuditLog({
         actorUserId: req.user!.id,
@@ -609,8 +711,11 @@ router.put(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const { subjectIds } = req.body as z.infer<typeof studentSubjectsSchema>;
-      const student = await prisma.student.findUnique({ where: { id }, select: { id: true, gradeId: true } });
+      const { subjectIds, reason } = req.body as z.infer<typeof studentSubjectsSchema>;
+      const student = await prisma.student.findUnique({
+        where: { id },
+        select: { id: true, userId: true, gradeId: true },
+      });
       if (!student) throw new AppError(404, 'NOT_FOUND', 'Student not found');
 
       const regs = await prisma.$transaction(async (tx) => {
@@ -621,6 +726,23 @@ router.put(
           orderBy: { subject: { code: 'asc' } },
         });
       });
+
+      if (student.userId) {
+        await recordAdminUserChangesAndNotify({
+          targetUserId: student.userId,
+          adminUserId: req.user!.id,
+          adminName: req.user!.fullName,
+          actionType: 'STUDENT_SUBJECTS_UPDATED',
+          reason,
+          changes: [
+            {
+              field: 'subjects',
+              label: 'Enrolled Subjects',
+              newValue: regs.map((r) => r.subject.nameEn),
+            },
+          ],
+        });
+      }
 
       await recordAuditLog({
         actorUserId: req.user!.id,
@@ -684,21 +806,40 @@ router.post(
     try {
       const data = req.body as z.infer<typeof createTeacherSchema>;
       const passwordHash = await hashPassword(data.password);
+      const year = new Date().getFullYear();
+      const teacherCount =
+        typeof prisma.teacher.count === 'function' ? await prisma.teacher.count() : 0;
+      const employeeNumber =
+        data.employeeNumber?.trim() || `TCH-${year}-${String(teacherCount + 1).padStart(4, '0')}`;
+
       const created = await prisma.user.create({
         data: {
           username: data.username,
           email: data.email || null,
+          emailVerifiedAt: data.email ? new Date() : null,
           passwordHash,
           fullName: data.fullName,
           phone: data.phone,
           role: UserRole.TEACHER,
           preferredLanguage: data.preferredLanguage,
+          isActive: true,
+          accountStatus: UserAccountStatus.ACTIVE,
           teacher: {
             create: {
-              employeeNumber: data.employeeNumber,
+              employeeNumber,
               qualification: data.qualification,
               bioEn: data.bioEn,
               bioTa: data.bioTa,
+              ...(data.assignments && data.assignments.length > 0
+                ? {
+                    teacherAssignments: {
+                      create: data.assignments.map((a) => ({
+                        gradeId: a.gradeId,
+                        subjectId: a.subjectId,
+                      })),
+                    },
+                  }
+                : {}),
             },
           },
         },
@@ -708,7 +849,12 @@ router.post(
           email: true,
           fullName: true,
           role: true,
-          teacher: true,
+          accountStatus: true,
+          teacher: {
+            include: {
+              teacherAssignments: { include: { grade: true, subject: true } },
+            },
+          },
         },
       });
       await recordAuditLog({
@@ -733,15 +879,41 @@ router.patch(
     try {
       const id = String(req.params.id);
       const body = req.body as z.infer<typeof updateTeacherSchema>;
+      const existing =
+        typeof prisma.teacher.findUnique === 'function'
+          ? await prisma.teacher.findUnique({ where: { id }, include: { user: true } })
+          : null;
+      const computedFullName =
+        body.fullName ??
+        (body.firstName || body.lastName
+          ? `${body.firstName ?? existing?.user?.firstName ?? ''} ${body.lastName ?? existing?.user?.lastName ?? ''}`.trim() ||
+            undefined
+          : undefined);
+
       const updated = await prisma.teacher.update({
         where: { id },
         data: {
+          ...(body.address !== undefined ? { address: body.address } : {}),
+          ...(body.teacherType !== undefined ? { teacherType: body.teacherType } : {}),
+          ...(body.schoolName !== undefined ? { schoolName: body.schoolName } : {}),
+          ...(body.employmentStatus !== undefined ? { employmentStatus: body.employmentStatus } : {}),
+          ...(body.teachingExperience !== undefined ? { teachingExperience: body.teachingExperience } : {}),
           ...(body.qualification !== undefined ? { qualification: body.qualification } : {}),
+          ...(body.educationalQualifications !== undefined
+            ? { educationalQualifications: body.educationalQualifications }
+            : {}),
+          ...(body.professionalQualifications !== undefined
+            ? { professionalQualifications: body.professionalQualifications }
+            : {}),
+          ...(body.monthlySalaryScale !== undefined ? { monthlySalaryScale: body.monthlySalaryScale } : {}),
           ...(body.bioEn !== undefined ? { bioEn: body.bioEn } : {}),
           ...(body.bioTa !== undefined ? { bioTa: body.bioTa } : {}),
           user: {
             update: {
-              ...(body.fullName !== undefined ? { fullName: body.fullName } : {}),
+              ...(body.firstName !== undefined ? { firstName: body.firstName } : {}),
+              ...(body.lastName !== undefined ? { lastName: body.lastName } : {}),
+              ...(computedFullName !== undefined ? { fullName: computedFullName } : {}),
+              ...(body.cityTown !== undefined ? { cityTown: body.cityTown } : {}),
               ...(body.email !== undefined ? { email: body.email } : {}),
               ...(body.phone !== undefined ? { phone: body.phone } : {}),
               ...(body.preferredLanguage !== undefined ? { preferredLanguage: body.preferredLanguage } : {}),
@@ -753,6 +925,22 @@ router.patch(
           teacherAssignments: { include: { grade: true, subject: true } },
         },
       });
+      if (updated.user?.id) {
+        await recordAdminUserChangesAndNotify({
+          targetUserId: updated.user.id,
+          adminUserId: req.user!.id,
+          adminName: req.user!.fullName,
+          actionType: 'ADMIN_UPDATED_TEACHER',
+          reason: body.reason,
+          changes: [
+            { field: 'fullName', label: 'Full Name', previousValue: existing?.user?.fullName, newValue: updated.user.fullName },
+            { field: 'email', label: 'Email', previousValue: existing?.user?.email, newValue: updated.user.email },
+            { field: 'phone', label: 'Phone', previousValue: existing?.user?.phone, newValue: updated.user.phone },
+            { field: 'qualification', label: 'Qualification', previousValue: existing?.qualification, newValue: updated.qualification },
+            { field: 'monthlySalaryScale', label: 'Salary Scale', previousValue: existing?.monthlySalaryScale, newValue: updated.monthlySalaryScale },
+          ],
+        });
+      }
       await recordAuditLog({
         actorUserId: req.user!.id,
         action: 'TEACHER_UPDATED',
@@ -774,18 +962,41 @@ router.patch(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const { isActive } = req.body as z.infer<typeof statusSchema>;
+      const body = req.body as z.infer<typeof statusSchema>;
       const teacher = await prisma.teacher.findUnique({ where: { id } });
       if (!teacher) throw new AppError(404, 'NOT_FOUND', 'Teacher not found');
-      await prisma.user.update({ where: { id: teacher.userId }, data: { isActive } });
+      const nextStatus: UserAccountStatus =
+        body.accountStatus ?? (body.isActive === false ? UserAccountStatus.DEACTIVATED : UserAccountStatus.ACTIVE);
+      const nextIsActive = nextStatus === UserAccountStatus.ACTIVE;
+      await prisma.user.update({
+        where: { id: teacher.userId },
+        data: { isActive: nextIsActive, accountStatus: nextStatus },
+      });
+      if (!nextIsActive) {
+        await revokeAllUserSessions(teacher.userId);
+      }
+      await recordAdminUserChangesAndNotify({
+        targetUserId: teacher.userId,
+        adminUserId: req.user!.id,
+        adminName: req.user!.fullName,
+        actionType: `TEACHER_STATUS_${nextStatus}`,
+        reason: body.reason,
+        changes: [{ field: 'accountStatus', label: 'Account Status', newValue: nextStatus }],
+      });
       await recordAuditLog({
         actorUserId: req.user!.id,
-        action: isActive ? 'TEACHER_ACTIVATED' : 'TEACHER_DEACTIVATED',
+        action:
+          nextStatus === UserAccountStatus.SUSPENDED
+            ? 'TEACHER_SUSPENDED'
+            : nextIsActive
+              ? 'TEACHER_ACTIVATED'
+              : 'TEACHER_DEACTIVATED',
         entityType: 'Teacher',
         entityId: id,
+        details: { accountStatus: nextStatus },
         ipAddress: req.ip,
       });
-      sendSuccess(res, { id, isActive });
+      sendSuccess(res, { id, isActive: nextIsActive, accountStatus: nextStatus });
     } catch (err) {
       next(err);
     }
@@ -799,7 +1010,7 @@ router.put(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const { assignments } = req.body as z.infer<typeof assignTeacherSchema>;
+      const { assignments, reason } = req.body as z.infer<typeof assignTeacherSchema>;
 
       const teacher = await prisma.teacher.findUnique({ where: { id } });
       if (!teacher) throw new AppError(404, 'NOT_FOUND', 'Teacher not found');
@@ -821,6 +1032,23 @@ router.put(
         include: { grade: true, subject: true },
       });
 
+      if (teacher.userId) {
+        await recordAdminUserChangesAndNotify({
+          targetUserId: teacher.userId,
+          adminUserId: req.user!.id,
+          adminName: req.user!.fullName,
+          actionType: 'TEACHER_ASSIGNMENTS_UPDATED',
+          reason,
+          changes: [
+            {
+              field: 'teacherAssignments',
+              label: 'Teaching Assignments',
+              newValue: updated.map((u) => `${u.grade?.nameEn ?? u.gradeId} · ${u.subject?.nameEn ?? u.subjectId}`),
+            },
+          ],
+        });
+      }
+
       await recordAuditLog({
         actorUserId: req.user!.id,
         action: 'TEACHER_ASSIGNMENTS_UPDATED',
@@ -831,6 +1059,230 @@ router.put(
       });
 
       sendSuccess(res, updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// =========================================================================
+// ADMIN REGISTRATION MANAGEMENT, EMAIL BLOCKING, CHANGE REQUESTS & AUDIT
+// =========================================================================
+
+const approveApplicationSchema = z.object({
+  comment: z.string().trim().max(1000).optional(),
+});
+
+const rejectApplicationSchema = z.object({
+  reason: z.string().trim().min(3, 'Rejection reason is required').max(1000),
+  fieldsToCorrect: z.array(z.string().trim().min(1).max(80)).max(25).optional(),
+});
+
+const blockEmailSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address').max(160),
+  reason: z.string().trim().min(3, 'Enter a reason for blocking this email').max(1000),
+});
+
+const unblockEmailSchema = z.object({
+  reason: z.string().trim().max(1000).optional(),
+});
+
+const unifiedStatusSchema = z.object({
+  status: z.enum(['ACTIVE', 'DEACTIVATED', 'SUSPENDED']),
+  reason: z.string().trim().max(1000).optional(),
+});
+
+const changeRequestDecisionSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  comment: z.string().trim().max(1000).optional(),
+});
+
+router.get(
+  '/registrations',
+  authorizeRoles(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await listRegistrationApplications(req.query as Record<string, unknown>);
+      sendSuccess(res, { items: result.items, counts: result.counts }, 200, result.meta);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  '/registrations/:applicationId',
+  authorizeRoles(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const detail = await getRegistrationApplicationDetail(String(req.params.applicationId));
+      sendSuccess(res, detail);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/registrations/:applicationId/approve',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(approveApplicationSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { comment } = req.body as z.infer<typeof approveApplicationSchema>;
+      const approved = await approveRegistrationApplication(
+        String(req.params.applicationId),
+        { id: req.user!.id, fullName: req.user!.fullName },
+        comment,
+        req.ip,
+      );
+      sendSuccess(res, approved);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/registrations/:applicationId/reject',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(rejectApplicationSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = req.body as z.infer<typeof rejectApplicationSchema>;
+      const rejected = await rejectRegistrationApplication(
+        String(req.params.applicationId),
+        { id: req.user!.id, fullName: req.user!.fullName },
+        body,
+        req.ip,
+      );
+      sendSuccess(res, rejected);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  '/email-blocks',
+  authorizeRoles(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const onlyActive = req.query.activeOnly === 'true';
+      const items = await listBlockedEmails(onlyActive);
+      sendSuccess(res, items);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/email-blocks',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(blockEmailSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = req.body as z.infer<typeof blockEmailSchema>;
+      const blocked = await blockEmailAddress(
+        { id: req.user!.id, fullName: req.user!.fullName },
+        body,
+        req.ip,
+      );
+      sendSuccess(res, blocked, 201);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/email-blocks/:id/unblock',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(unblockEmailSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { reason } = req.body as z.infer<typeof unblockEmailSchema>;
+      const unblocked = await unblockEmailAddress(
+        { id: req.user!.id, fullName: req.user!.fullName },
+        String(req.params.id),
+        reason,
+        req.ip,
+      );
+      sendSuccess(res, unblocked);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.patch(
+  '/:userId/account-status',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(unifiedStatusSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = req.body as z.infer<typeof unifiedStatusSchema>;
+      const result = await changeUserAccountStatus(
+        String(req.params.userId),
+        { id: req.user!.id, fullName: req.user!.fullName },
+        body,
+        req.ip,
+      );
+      sendSuccess(res, result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  '/change-requests',
+  authorizeRoles(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const items = await listProfileChangeRequests(req.query as Record<string, unknown>);
+      sendSuccess(res, items);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/change-requests/:id/decision',
+  authorizeRoles(UserRole.ADMIN),
+  validateBody(changeRequestDecisionSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = req.body as z.infer<typeof changeRequestDecisionSchema>;
+      const decided = await decideProfileChangeRequest(
+        String(req.params.id),
+        { id: req.user!.id, fullName: req.user!.fullName },
+        body,
+        req.ip,
+      );
+      sendSuccess(res, decided);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.get(
+  '/:userId/audit-history',
+  authorizeRoles(UserRole.ADMIN),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const logs = await prisma.adminUserChangeLog.findMany({
+        where: { targetUserId: String(req.params.userId) },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: {
+          adminUser: { select: { id: true, fullName: true, username: true } },
+        },
+      });
+      sendSuccess(res, logs);
     } catch (err) {
       next(err);
     }

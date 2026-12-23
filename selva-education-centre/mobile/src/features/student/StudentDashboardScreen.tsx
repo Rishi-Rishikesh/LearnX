@@ -196,7 +196,6 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
   if (isLoading) {
     return (
       <ScreenContainer>
-        <BrandHeader subtitle="Mathematics & Science" />
         <SkeletonCard />
         <SkeletonCard />
         <SkeletonCard />
@@ -234,23 +233,6 @@ export const StudentDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
         />
       }
     >
-      <BrandHeader
-        subtitle="Mathematics & Science"
-        rightElement={
-          <View style={styles.headerActions}>
-            <AppCard glass onPress={() => navigation.navigate('NotificationsTab')} style={styles.bellBtn}>
-              <AppIcon name="bell" size={19} color={palette.textPrimary} strokeWidth={2} />
-              {(data.unreadNotificationsCount ?? 0) > 0 ? (
-                <View style={[styles.bellDot, { backgroundColor: palette.accent, borderColor: palette.surface }]} />
-              ) : null}
-            </AppCard>
-            <AppCard glass onPress={() => navigation.navigate('Settings')} style={styles.bellBtn}>
-              <UserAvatar uri={authUser?.profileImageUrl} role={authUser?.role ?? 'STUDENT'} size={40} />
-            </AppCard>
-          </View>
-        }
-      />
-
       <FadeInSection delay={0}>
         <View style={styles.greetingBlock}>
           <Text style={[typography.body, { color: palette.textSecondary }]}>Welcome back,</Text>

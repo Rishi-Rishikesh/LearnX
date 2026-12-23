@@ -30,6 +30,12 @@ import {
   destroyCloudinaryAsset,
   uploadAcademicImageToCloudinary,
 } from '../profile/cloudinary.service';
+import {
+  buildLessonPerformanceAnalytics,
+  buildStudentRecommendations,
+  getLessonRelatedAssessments,
+} from './lessonCoverage.service';
+import { getLessonRelatedMaterials } from './lessonMaterials.service';
 
 const router = Router();
 router.use(authenticate);
@@ -518,6 +524,55 @@ router.get('/bookmarks/mine', authorizeRoles(UserRole.STUDENT), async (req: Requ
   }
 });
 
+// Transparent rule-based learning recommendations (static route before /:id)
+router.get(
+  '/recommendations/mine',
+  authorizeRoles(UserRole.STUDENT),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const registeredSubjectIds = await getStudentRegisteredSubjectIds(req.user!);
+      const recommendations = await buildStudentRecommendations(
+        req.user!.studentId!,
+        req.user!.studentGradeId!,
+        registeredSubjectIds,
+      );
+      sendSuccess(res, recommendations);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// Lesson / Chapter / Unit performance analytics (static route before /:id)
+router.get(
+  '/analytics/performance',
+  authorizeRoles(UserRole.ADMIN, UserRole.TEACHER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const gradeId = typeof req.query.gradeId === 'string' ? req.query.gradeId : undefined;
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+      const unitId = typeof req.query.unitId === 'string' ? req.query.unitId : undefined;
+      const chapterId = typeof req.query.chapterId === 'string' ? req.query.chapterId : undefined;
+      const lessonId = typeof req.query.lessonId === 'string' ? req.query.lessonId : undefined;
+
+      if (req.user!.role === UserRole.TEACHER && gradeId && subjectId) {
+        await assertTeacherAssigned(req.user!, gradeId, subjectId);
+      }
+
+      const analytics = await buildLessonPerformanceAnalytics({
+        gradeId,
+        subjectId,
+        unitId,
+        chapterId,
+        lessonId,
+      });
+      sendSuccess(res, analytics);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
 // =========================================================================
 // 3. LESSONS CRUD, APPROVAL WORKFLOW & REVISION HISTORY
 // =========================================================================
@@ -661,6 +716,11 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
       }
     }
 
+    const [relatedAssessments, relatedMaterials] = await Promise.all([
+      getLessonRelatedAssessments(lesson, req.user!.studentId ?? null),
+      getLessonRelatedMaterials(lesson, req.user!.studentId ?? null, isStudent),
+    ]);
+
     sendSuccess(res, {
       ...lesson,
       resources: lesson.resources.map(serializeResource),
@@ -668,6 +728,8 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
       nextLesson,
       studentProgress,
       isBookmarked,
+      relatedMaterials,
+      relatedAssessments,
     });
   } catch (err) {
     next(err);

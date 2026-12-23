@@ -8,11 +8,78 @@ import {
   MaterialCategory,
   NotificationItem,
   NotificationPriority,
+  RegistrationApplicationStatusResponse,
+  RegistrationOptionsResponse,
   Subject,
   Topic,
   UnifiedAssessmentsResponse,
   UnreadCountResponse,
 } from '../../types/domain';
+
+export const registrationApi = {
+  getOptions: () =>
+    apiClient
+      .get<{ data: RegistrationOptionsResponse }>('/auth/registration-options')
+      .then((r) => r.data.data),
+  checkUsername: (username: string) =>
+    apiClient
+      .get<{ data: { username: string; available: boolean; reason?: string } }>(
+        '/auth/check-username',
+        { params: { username } },
+      )
+      .then((r) => r.data.data),
+  registerStudent: (payload: Record<string, unknown>) =>
+    apiClient.post('/auth/register/student', payload).then((r) => r.data.data),
+  registerTeacher: (payload: Record<string, unknown>) =>
+    apiClient.post('/auth/register/teacher', payload).then((r) => r.data.data),
+  verifyEmail: (applicationToken: string, otp: string) =>
+    apiClient
+      .post(
+        '/auth/verify-email',
+        { otp },
+        { headers: { Authorization: `Bearer ${applicationToken}` } },
+      )
+      .then((r) => r.data.data),
+  resendVerification: (applicationToken: string) =>
+    apiClient
+      .post(
+        '/auth/resend-verification',
+        {},
+        { headers: { Authorization: `Bearer ${applicationToken}` } },
+      )
+      .then((r) => r.data.data),
+  getApplicationStatus: (applicationToken: string) =>
+    apiClient
+      .get<{ data: RegistrationApplicationStatusResponse }>('/auth/application/status', {
+        headers: { Authorization: `Bearer ${applicationToken}` },
+      })
+      .then((r) => r.data.data),
+  resubmitApplication: (applicationToken: string, payload: Record<string, unknown>) =>
+    apiClient
+      .put('/auth/application/resubmit', payload, {
+        headers: { Authorization: `Bearer ${applicationToken}` },
+      })
+      .then((r) => r.data.data),
+  uploadPhoto: (
+    applicationToken: string,
+    file: { uri: string; name: string; mimeType: string },
+  ) => {
+    const formData = new FormData();
+    formData.append('image', {
+      uri: file.uri,
+      name: file.name,
+      type: file.mimeType,
+    } as any);
+    return apiClient
+      .post('/auth/application/photo', formData, {
+        headers: {
+          Authorization: `Bearer ${applicationToken}`,
+          'Content-Type': 'multipart/form-data',
+        },
+      })
+      .then((r) => r.data.data);
+  },
+};
 
 export const profileApi = {
   getMe: () => apiClient.get('/profile/me').then((r) => r.data.data),
@@ -44,11 +111,25 @@ export const profileApi = {
       .then((r) => r.data.data);
   },
   removeAvatar: () => apiClient.delete('/profile/me/avatar').then((r) => r.data.data),
+  listChangeRequests: () => apiClient.get('/profile/me/change-requests').then((r) => r.data.data),
+  submitChangeRequest: (payload: {
+    requestType:
+      | 'GRADE_CHANGE'
+      | 'SUBJECT_CHANGE'
+      | 'CLASS_ASSIGNMENT_CHANGE'
+      | 'PERSONAL_DETAIL_CORRECTION'
+      | 'OTHER';
+    requestedData: Record<string, unknown>;
+    reason: string;
+  }) => apiClient.post('/profile/me/change-requests', payload).then((r) => r.data.data),
 };
 
 export const academicsApi = {
   getGrades: () => apiClient.get<{ data: Grade[] }>('/academics/grades').then((r) => r.data.data),
-  getSubjects: () => apiClient.get<{ data: Subject[] }>('/academics/subjects').then((r) => r.data.data),
+  getSubjects: (gradeId?: string) =>
+    apiClient
+      .get<{ data: Subject[] }>('/academics/subjects', { params: gradeId ? { gradeId } : undefined })
+      .then((r) => r.data.data),
   getModules: (params?: { gradeId?: string; subjectId?: string }) =>
     apiClient.get<{ data: LearningModule[] }>('/academics/modules', { params }).then((r) => r.data.data),
   getLearningTree: (params?: { gradeId?: string; subjectId?: string }) =>
@@ -81,6 +162,14 @@ export const contentApi = {
     gradeId?: string;
     moduleId?: string;
     topicId?: string;
+    unitId?: string;
+    chapterId?: string;
+    lessonId?: string;
+    publisherId?: string;
+    fromDate?: string;
+    toDate?: string;
+    includeArchived?: boolean;
+    mine?: boolean;
     category?: MaterialCategory;
     q?: string;
     approvalStatus?: string;
@@ -92,16 +181,67 @@ export const contentApi = {
     ).then((r) => r.data.data),
   getById: (id: string) => apiClient.get<{ data: LearningMaterial }>(`/content/${id}`).then((r) => r.data.data),
   create: (payload: Record<string, unknown>) => apiClient.post('/content', payload).then((r) => r.data.data),
+  update: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/content/${id}`, payload).then((r) => r.data.data),
+  archive: (id: string) => apiClient.patch(`/content/${id}/archive`).then((r) => r.data.data),
+  recordView: (id: string, markCompleted?: boolean) =>
+    apiClient
+      .post(`/content/${id}/view`, markCompleted !== undefined ? { markCompleted } : {})
+      .then((r) => r.data.data),
   setPublish: (id: string, isPublished: boolean) =>
     apiClient.patch(`/content/${id}/publish`, { isPublished }).then((r) => r.data.data),
-  attachFile: (id: string, payload: { objectId: string; titleEn: string; titleTa?: string; sortOrder?: number }) =>
-    apiClient.post(`/content/${id}/files/attach`, payload).then((r) => r.data.data),
+  attachFile: (
+    id: string,
+    payload: {
+      storedObjectId?: string;
+      objectId?: string;
+      titleEn?: string;
+      titleTa?: string;
+      durationSeconds?: number;
+    },
+  ) =>
+    apiClient
+      .post(`/content/${id}/files/attach`, {
+        storedObjectId: payload.storedObjectId ?? payload.objectId,
+        ...(payload.titleEn !== undefined ? { titleEn: payload.titleEn } : {}),
+        ...(payload.titleTa !== undefined ? { titleTa: payload.titleTa } : {}),
+        ...(payload.durationSeconds !== undefined ? { durationSeconds: payload.durationSeconds } : {}),
+      })
+      .then((r) => r.data.data),
+  uploadImage: (
+    id: string,
+    file: { uri: string; name: string; mimeType: string },
+    onProgress?: (pct: number) => void,
+  ) => {
+    const formData = new FormData();
+    formData.append('image', {
+      uri: file.uri,
+      name: file.name,
+      type: file.mimeType,
+    } as any);
+    return apiClient
+      .post(`/content/${id}/images`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) => {
+          if (onProgress && e.total) {
+            onProgress(Math.round((e.loaded / e.total) * 100));
+          }
+        },
+      })
+      .then((r) => r.data.data);
+  },
   getFileDownloadUrl: (materialId: string, fileId: string) =>
     apiClient
-      .get<{ data: { url: string; expiresIn?: number; originalName?: string; mimeType?: string } }>(
-        `/content/${materialId}/files/${fileId}/download`,
-        { params: { mode: 'json' } },
-      )
+      .get<{
+        data: {
+          url?: string;
+          downloadUrl?: string;
+          expiresInSeconds?: number;
+          fileName?: string;
+          originalName?: string;
+          mimeType?: string;
+        };
+      }>(`/content/${materialId}/files/${fileId}/download`, { params: { mode: 'json' } })
       .then((r) => r.data.data),
   submitApproval: (id: string) => apiClient.post(`/content/${id}/submit-approval`).then((r) => r.data.data),
   listPendingApprovals: () => apiClient.get('/content/approvals/pending').then((r) => r.data.data),
@@ -152,11 +292,12 @@ export const assessmentsApi = {
         data: {
           examinations: Array<{ categoryKey: string; policyMode: string; source: 'db' | 'default' }>;
           assignments: Array<{ categoryKey: string; policyMode: string; source: 'db' | 'default' }>;
+          lessons: Array<{ categoryKey: string; policyMode: string; source: 'db' | 'default' }>;
         };
       }>('/assessments/policies')
       .then((r) => r.data.data),
   updatePolicy: (payload: {
-    entityType: 'EXAMINATION' | 'ASSIGNMENT';
+    entityType: 'EXAMINATION' | 'ASSIGNMENT' | 'LESSON';
     categoryKey: string;
     policyMode: 'DIRECT_PUBLISH' | 'OPTIONAL_APPROVAL' | 'MANDATORY_ADMIN_APPROVAL';
   }) => apiClient.put('/assessments/policies', payload).then((r) => r.data.data),
@@ -331,6 +472,91 @@ export const examsApi = {
   getAnalytics: (examId: string) => apiClient.get(`/exams/${examId}/analytics`).then((r) => r.data.data),
 };
 
+export const lessonsApi = {
+  getHierarchy: (params?: { gradeId?: string; subjectId?: string; includeArchived?: boolean }) =>
+    apiClient.get('/lessons/hierarchy', { params }).then((r) => r.data.data),
+  createSyllabus: (payload: Record<string, unknown>) =>
+    apiClient.post('/lessons/syllabi', payload).then((r) => r.data.data),
+  updateSyllabus: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/lessons/syllabi/${id}`, payload).then((r) => r.data.data),
+  createUnit: (payload: Record<string, unknown>) =>
+    apiClient.post('/lessons/units', payload).then((r) => r.data.data),
+  updateUnit: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/lessons/units/${id}`, payload).then((r) => r.data.data),
+  createChapter: (payload: Record<string, unknown>) =>
+    apiClient.post('/lessons/chapters', payload).then((r) => r.data.data),
+  updateChapter: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/lessons/chapters/${id}`, payload).then((r) => r.data.data),
+  list: (params?: {
+    gradeId?: string;
+    subjectId?: string;
+    syllabusId?: string;
+    unitId?: string;
+    chapterId?: string;
+    status?: string;
+    q?: string;
+  }) => apiClient.get('/lessons', { params }).then((r) => r.data.data),
+  getById: (id: string) => apiClient.get(`/lessons/${id}`).then((r) => r.data.data),
+  create: (payload: Record<string, unknown>) => apiClient.post('/lessons', payload).then((r) => r.data.data),
+  update: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/lessons/${id}`, payload).then((r) => r.data.data),
+  submitReview: (id: string, comment?: string) =>
+    apiClient.post(`/lessons/${id}/submit-review`, comment ? { comment } : {}).then((r) => r.data.data),
+  decide: (
+    id: string,
+    payload: { decision: 'APPROVE' | 'REQUEST_CHANGES' | 'PUBLISH' | 'ARCHIVE'; comment?: string; autoPublish?: boolean },
+  ) => apiClient.post(`/lessons/${id}/decision`, payload).then((r) => r.data.data),
+  getHistory: (id: string) => apiClient.get(`/lessons/${id}/history`).then((r) => r.data.data),
+  createSection: (lessonId: string, payload: Record<string, unknown>) =>
+    apiClient.post(`/lessons/${lessonId}/sections`, payload).then((r) => r.data.data),
+  updateSection: (lessonId: string, sectionId: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/lessons/${lessonId}/sections/${sectionId}`, payload).then((r) => r.data.data),
+  deleteSection: (lessonId: string, sectionId: string) =>
+    apiClient.delete(`/lessons/${lessonId}/sections/${sectionId}`).then((r) => r.data.data),
+  uploadSectionDiagram: (lessonId: string, sectionId: string, file: { uri: string; name: string; mimeType: string }) => {
+    const formData = new FormData();
+    formData.append('file', { uri: file.uri, name: file.name, type: file.mimeType } as any);
+    return apiClient
+      .post(`/lessons/${lessonId}/sections/${sectionId}/diagram`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      .then((r) => r.data.data);
+  },
+  attachResource: (lessonId: string, payload: Record<string, unknown>) =>
+    apiClient.post(`/lessons/${lessonId}/resources`, payload).then((r) => r.data.data),
+  uploadResourceImage: (lessonId: string, file: { uri: string; name: string; mimeType: string }) => {
+    const formData = new FormData();
+    formData.append('file', { uri: file.uri, name: file.name, type: file.mimeType } as any);
+    return apiClient
+      .post(`/lessons/${lessonId}/resources/image`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      .then((r) => r.data.data);
+  },
+  deleteResource: (lessonId: string, resourceId: string) =>
+    apiClient.delete(`/lessons/${lessonId}/resources/${resourceId}`).then((r) => r.data.data),
+  updateProgress: (
+    lessonId: string,
+    payload: {
+      lastSectionId?: string | null;
+      completedSectionIds?: string[];
+      practiceCompleted?: boolean;
+      markCompleted?: boolean;
+    },
+  ) => apiClient.post(`/lessons/${lessonId}/progress`, payload).then((r) => r.data.data),
+  addBookmark: (lessonId: string) => apiClient.post(`/lessons/${lessonId}/bookmark`).then((r) => r.data.data),
+  removeBookmark: (lessonId: string) => apiClient.delete(`/lessons/${lessonId}/bookmark`).then((r) => r.data.data),
+  listBookmarks: () => apiClient.get('/lessons/bookmarks/mine').then((r) => r.data.data),
+  getRecommendations: () => apiClient.get('/lessons/recommendations/mine').then((r) => r.data.data),
+  getPerformanceAnalytics: (params?: {
+    gradeId?: string;
+    subjectId?: string;
+    unitId?: string;
+    chapterId?: string;
+    lessonId?: string;
+  }) => apiClient.get('/lessons/analytics/performance', { params }).then((r) => r.data.data),
+};
+
 export const operationsApi = {
   getAttendance: (params?: { gradeId?: string; date?: string }) =>
     apiClient.get('/attendance', { params }).then((r) => r.data.data),
@@ -395,4 +621,45 @@ export const operationsApi = {
   createTeacher: (payload: Record<string, unknown>) => apiClient.post('/users/teachers', payload).then((r) => r.data.data),
   assignTeacher: (teacherId: string, assignments: Array<{ gradeId: string; subjectId: string }>) =>
     apiClient.put(`/users/teachers/${teacherId}/assignments`, { assignments }).then((r) => r.data.data),
+};
+
+export const adminUsersApi = {
+  listRegistrations: (params?: {
+    tab?: 'ALL' | 'STUDENTS' | 'TEACHERS' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'BLOCKED';
+    q?: string;
+    gradeId?: string;
+    subjectId?: string;
+    fromDate?: string;
+    toDate?: string;
+    page?: number;
+    limit?: number;
+  }) => apiClient.get('/users/registrations', { params }).then((r) => r.data.data),
+  getRegistrationDetail: (applicationId: string) =>
+    apiClient.get(`/users/registrations/${applicationId}`).then((r) => r.data.data),
+  approveRegistration: (applicationId: string, notes?: string) =>
+    apiClient.post(`/users/registrations/${applicationId}/approve`, { notes }).then((r) => r.data.data),
+  rejectRegistration: (applicationId: string, payload: { reason: string; fieldsToCorrect?: string[] }) =>
+    apiClient.post(`/users/registrations/${applicationId}/reject`, payload).then((r) => r.data.data),
+  listBlockedEmails: (activeOnly?: boolean) =>
+    apiClient
+      .get('/users/email-blocks', { params: activeOnly != null ? { activeOnly } : undefined })
+      .then((r) => r.data.data),
+  blockEmail: (payload: { email: string; reason: string }) =>
+    apiClient.post('/users/email-blocks', payload).then((r) => r.data.data),
+  unblockEmail: (id: string, reason?: string) =>
+    apiClient.post(`/users/email-blocks/${id}/unblock`, { reason }).then((r) => r.data.data),
+  changeUserAccountStatus: (
+    userId: string,
+    payload: { status: 'ACTIVE' | 'INACTIVE' | 'DEACTIVATED' | 'SUSPENDED' | 'BLOCKED'; reason?: string },
+  ) => apiClient.patch(`/users/${userId}/account-status`, payload).then((r) => r.data.data),
+  listChangeRequests: (status?: string) =>
+    apiClient
+      .get('/users/change-requests', { params: status ? { status } : undefined })
+      .then((r) => r.data.data),
+  decideChangeRequest: (
+    id: string,
+    payload: { decision: 'APPROVED' | 'REJECTED'; reviewComment?: string },
+  ) => apiClient.post(`/users/change-requests/${id}/decision`, payload).then((r) => r.data.data),
+  getUserAuditHistory: (userId: string) =>
+    apiClient.get(`/users/${userId}/audit-history`).then((r) => r.data.data),
 };

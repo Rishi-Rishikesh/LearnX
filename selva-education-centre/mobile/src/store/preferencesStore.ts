@@ -15,7 +15,7 @@ interface PersistedPreferences {
 }
 
 const DEFAULT_PREFS: PersistedPreferences = {
-  themeMode: 'teal',
+  themeMode: 'black',
   animatedBackground: true,
   animationIntensity: 'medium',
   reduceMotion: false,

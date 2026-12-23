@@ -30,6 +30,7 @@ import { useMotion } from '../../theme/MotionContext';
 import { radii, spacing, touchTarget, typography } from '../../theme/tokens';
 import { AnimatedBackground } from '../motion/AnimatedBackground';
 import { AppIcon, AppIconName } from '../icons/NavIcons';
+import { useHasFixedHeader } from '../navigation/FixedTopBrandBar';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -41,8 +42,12 @@ export const ScreenContainer: React.FC<{
   pauseAnimation?: boolean;
 }> = ({ children, scroll = true, style, refreshControl, pauseAnimation = false }) => {
   const { palette } = useTheme();
+  const hasFixedHeader = useHasFixedHeader();
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: palette.background }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView
+      style={[styles.safe, { backgroundColor: palette.background }]}
+      edges={hasFixedHeader ? ['left', 'right'] : ['top', 'left', 'right']}
+    >
       <AnimatedBackground paused={pauseAnimation} />
       {scroll ? (
         <ScrollView
@@ -699,18 +704,18 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   cardGlowLight: {
-    shadowColor: '#0D9488',
-    shadowOpacity: 0.14,
-    shadowRadius: 14,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.10,
+    shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+    elevation: 3,
   },
   cardGlowDark: {
     shadowColor: '#000000',
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 5,
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
   },
   specularHairline: {
     position: 'absolute',

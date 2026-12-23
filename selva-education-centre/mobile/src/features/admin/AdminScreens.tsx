@@ -15,7 +15,15 @@ import {
   SegmentedTabs,
   StateNotice,
 } from '../../components/ui/Primitives';
-import { academicsApi, assessmentsApi, contentApi, examsApi, operationsApi } from '../../api/endpoints';
+import { academicsApi, adminUsersApi, assessmentsApi, contentApi, examsApi, lessonsApi, operationsApi } from '../../api/endpoints';
+import {
+  AdminBlockedEmailsPanel,
+  AdminChangeRequestsPanel,
+  AdminRegistrationsPanel,
+} from './AdminRegistrationManager';
+import { AddLearningMaterialForm } from '../../components/content/AddLearningMaterialForm';
+import { ContentDashboardList } from '../../components/content/ContentDashboardList';
+import { LearningMaterial } from '../../types/domain';
 import { getInMemoryAccessToken, normalizeApiBaseUrl } from '../../api/client';
 import { downloadSignedFile, openLocalFile } from '../../utils/fileManager';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -37,8 +45,6 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
 
   return (
     <ScreenContainer>
-      <BrandHeader subtitle="Academy Administration" />
-
       <Text style={[typography.caption, { color: palette.textSecondary }]}>
         Signed in as {user?.fullName}
       </Text>
@@ -116,40 +122,72 @@ export const AdminDashboardScreen: React.FC<{ navigation: any }> = ({ navigation
   );
 };
 
-export const AdminUsersScreen: React.FC = () => {
+export const AdminUsersScreen: React.FC<{ navigation?: any; route?: any }> = ({ navigation, route }) => {
   const { t } = useTranslation();
   const { palette } = useTheme();
   const lang = usePreferencesStore((s) => s.language);
   const qc = useQueryClient();
 
+  const initialTab = route?.params?.initialTab;
+  const [section, setSection] = useState<'registrations' | 'directory' | 'requests' | 'blocked'>(
+    initialTab === 'requests' || initialTab === 'directory' || initialTab === 'blocked'
+      ? initialTab
+      : 'registrations',
+  );
+  const [createRole, setCreateRole] = useState<'student' | 'teacher'>('student');
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [admissionNumber, setAdmissionNumber] = useState('');
   const [gradeId, setGradeId] = useState('');
+  const [studentSubjectIds, setStudentSubjectIds] = useState<string[]>([]);
+
+  const [teacherFullName, setTeacherFullName] = useState('');
+  const [teacherUsername, setTeacherUsername] = useState('');
+  const [teacherEmail, setTeacherEmail] = useState('');
+  const [teacherPhone, setTeacherPhone] = useState('');
+  const [teacherEmployeeNo, setTeacherEmployeeNo] = useState('');
+  const [teacherPassword, setTeacherPassword] = useState('');
+  const [teacherQualification, setTeacherQualification] = useState('');
+  const [teacherGradeIds, setTeacherGradeIds] = useState<string[]>([]);
+  const [teacherSubjectIds, setTeacherSubjectIds] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { data: grades } = useQuery({ queryKey: ['grades'], queryFn: academicsApi.getGrades });
+  const { data: allSubjects } = useQuery({ queryKey: ['subjects'], queryFn: () => academicsApi.getSubjects() });
   const { data: students } = useQuery({ queryKey: ['admin-students'], queryFn: () => operationsApi.listStudents() });
   const { data: teachers } = useQuery({ queryKey: ['admin-teachers'], queryFn: operationsApi.listTeachers });
 
   const selectedGrade = gradeId || grades?.[0]?.id || '';
+  const { data: gradeSubjects } = useQuery({
+    queryKey: ['subjects', selectedGrade],
+    enabled: Boolean(selectedGrade),
+    queryFn: () => academicsApi.getSubjects(selectedGrade),
+  });
+
+  const toggleId = (list: string[], id: string) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
   const createStudent = useMutation({
     mutationFn: () =>
       operationsApi.createStudent({
         fullName: fullName.trim(),
-        username: username.trim(),
+        ...(username.trim() ? { username: username.trim() } : {}),
         password,
-        admissionNumber: admissionNumber.trim(),
+        ...(admissionNumber.trim() ? { admissionNumber: admissionNumber.trim() } : {}),
         gradeId: selectedGrade,
+        ...(studentSubjectIds.length > 0 ? { subjectIds: studentSubjectIds } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (created: any) => {
       setFullName('');
       setUsername('');
       setPassword('');
       setAdmissionNumber('');
-      setStatusMsg({ ok: true, text: 'Student registered successfully.' });
+      setStudentSubjectIds([]);
+      setStatusMsg({
+        ok: true,
+        text: `Student created & active immediately (username: ${created?.username || 'ready'}).`,
+      });
       qc.invalidateQueries({ queryKey: ['admin-students'] });
     },
     onError: (err: any) => {
@@ -158,70 +196,375 @@ export const AdminUsersScreen: React.FC = () => {
     },
   });
 
+  const createTeacher = useMutation({
+    mutationFn: () => {
+      const assignments: Array<{ gradeId: string; subjectId: string }> = [];
+      for (const gId of teacherGradeIds) {
+        for (const sId of teacherSubjectIds) {
+          assignments.push({ gradeId: gId, subjectId: sId });
+        }
+      }
+      return operationsApi.createTeacher({
+        fullName: teacherFullName.trim(),
+        username: teacherUsername.trim(),
+        password: teacherPassword,
+        ...(teacherEmail.trim() ? { email: teacherEmail.trim() } : {}),
+        ...(teacherPhone.trim() ? { phone: teacherPhone.trim() } : {}),
+        ...(teacherEmployeeNo.trim() ? { employeeNumber: teacherEmployeeNo.trim() } : {}),
+        ...(teacherQualification.trim() ? { qualification: teacherQualification.trim() } : {}),
+        ...(assignments.length > 0 ? { assignments } : {}),
+      });
+    },
+    onSuccess: (created: any) => {
+      setTeacherFullName('');
+      setTeacherUsername('');
+      setTeacherEmail('');
+      setTeacherPhone('');
+      setTeacherEmployeeNo('');
+      setTeacherPassword('');
+      setTeacherQualification('');
+      setTeacherGradeIds([]);
+      setTeacherSubjectIds([]);
+      setStatusMsg({
+        ok: true,
+        text: `Teacher created & active immediately (username: ${created?.username || 'ready'}).`,
+      });
+      qc.invalidateQueries({ queryKey: ['admin-teachers'] });
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.error?.message || t('common.errorGeneric');
+      setStatusMsg({ ok: false, text: msg });
+    },
+  });
+
+  const userStatusMut = useMutation({
+    mutationFn: ({ userId, status }: { userId: string; status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED' }) =>
+      adminUsersApi.changeUserAccountStatus(userId, { status }),
+    onSuccess: (_res, vars) => {
+      setStatusMsg({ ok: true, text: `User account status updated to ${vars.status}.` });
+      qc.invalidateQueries({ queryKey: ['admin-students'] });
+      qc.invalidateQueries({ queryKey: ['admin-teachers'] });
+    },
+    onError: (err: any) => {
+      setStatusMsg({ ok: false, text: err?.response?.data?.error?.message || t('common.errorGeneric') });
+    },
+  });
+
   return (
     <ScreenContainer>
       <Text style={[typography.h1, { color: palette.textPrimary }]}>{t('nav.users')}</Text>
 
-      <AppCard>
-        <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 8 }]}>{t('admin.registerStudent')}</Text>
-        <AppInput label="Full Name" value={fullName} onChangeText={setFullName} />
-        <AppInput label="Username" value={username} onChangeText={setUsername} autoCapitalize="none" />
-        <AppInput label="Admission Number" value={admissionNumber} onChangeText={setAdmissionNumber} />
-        <AppInput label="Initial Password" value={password} onChangeText={setPassword} secureTextEntry />
+      <SegmentedTabs
+        options={[
+          { key: 'registrations', label: 'Apps' },
+          { key: 'directory', label: 'Directory' },
+          { key: 'requests', label: 'Requests' },
+          { key: 'blocked', label: 'Blocked' },
+        ]}
+        activeKey={section}
+        onSelect={(k) => setSection(k as typeof section)}
+      />
 
-        <View style={styles.chipRow}>
-          {grades?.map((g) => (
-            <Pressable
-              key={g.id}
-              onPress={() => setGradeId(g.id)}
-              style={[
-                styles.chip,
-                { backgroundColor: selectedGrade === g.id ? palette.accent : palette.surface, borderColor: palette.border },
+      {section === 'registrations' ? <AdminRegistrationsPanel navigation={navigation} /> : null}
+      {section === 'requests' ? <AdminChangeRequestsPanel /> : null}
+      {section === 'blocked' ? <AdminBlockedEmailsPanel /> : null}
+
+      {section === 'directory' ? (
+        <>
+          <AppCard glass>
+            <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 4 }]}>
+              Create Active Account Directly
+            </Text>
+            <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: spacing.sm }]}>
+              Accounts created here are immediately active — no self-registration or approval needed.
+            </Text>
+
+            <SegmentedTabs
+              options={[
+                { key: 'student', label: 'Create Student' },
+                { key: 'teacher', label: 'Create Teacher' },
               ]}
-            >
-              <Text style={[typography.caption, { color: selectedGrade === g.id ? palette.accentText : palette.textPrimary }]}>
-                {pickLocalized(lang, g.nameEn, g.nameTa)}
+              activeKey={createRole}
+              onSelect={(k) => {
+                setStatusMsg(null);
+                setCreateRole(k as 'student' | 'teacher');
+              }}
+              style={{ marginBottom: spacing.sm }}
+            />
+
+            {createRole === 'student' ? (
+              <>
+                <AppInput label="Full Name *" value={fullName} onChangeText={setFullName} />
+                <AppInput
+                  label="Username (optional — auto-generated if blank)"
+                  value={username}
+                  onChangeText={setUsername}
+                  autoCapitalize="none"
+                />
+                <AppInput
+                  label="Admission Number (optional — auto-generated if blank)"
+                  value={admissionNumber}
+                  onChangeText={setAdmissionNumber}
+                />
+                <AppInput label="Initial Password (8+ chars) *" value={password} onChangeText={setPassword} secureTextEntry />
+
+                <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: 4 }]}>Grade *</Text>
+                <View style={styles.chipRow}>
+                  {grades?.map((g) => (
+                    <Pressable
+                      key={g.id}
+                      onPress={() => {
+                        setGradeId(g.id);
+                        setStudentSubjectIds([]);
+                      }}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: selectedGrade === g.id ? palette.accent : palette.surface,
+                          borderColor: palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          typography.caption,
+                          { color: selectedGrade === g.id ? palette.accentText : palette.textPrimary },
+                        ]}
+                      >
+                        {pickLocalized(lang, g.nameEn, g.nameTa)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                {gradeSubjects && gradeSubjects.length > 0 ? (
+                  <>
+                    <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 8, marginBottom: 4 }]}>
+                      Subjects (optional — leave unselected to register all grade subjects)
+                    </Text>
+                    <View style={styles.chipRow}>
+                      {gradeSubjects.map((s) => {
+                        const active = studentSubjectIds.includes(s.id);
+                        return (
+                          <Pressable
+                            key={s.id}
+                            onPress={() => setStudentSubjectIds((prev) => toggleId(prev, s.id))}
+                            style={[
+                              styles.chip,
+                              {
+                                backgroundColor: active ? palette.accent : palette.surface,
+                                borderColor: active ? palette.accent : palette.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                typography.caption,
+                                { color: active ? palette.accentText : palette.textPrimary },
+                              ]}
+                            >
+                              {pickLocalized(lang, s.nameEn, s.nameTa)}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                ) : null}
+
+                {statusMsg ? (
+                  <Text style={[typography.caption, { color: statusMsg.ok ? palette.success : palette.danger, marginVertical: 8 }]}>
+                    {statusMsg.text}
+                  </Text>
+                ) : null}
+
+                <AppButton
+                  title={t('admin.registerStudent')}
+                  style={{ marginTop: spacing.sm }}
+                  onPress={() => {
+                    if (!fullName.trim() || !selectedGrade || password.length < 8) {
+                      setStatusMsg({ ok: false, text: 'Enter full name, select a grade, and set an 8+ char password.' });
+                      return;
+                    }
+                    createStudent.mutate();
+                  }}
+                  loading={createStudent.isPending}
+                />
+              </>
+            ) : (
+              <>
+                <AppInput label="Full Name *" value={teacherFullName} onChangeText={setTeacherFullName} />
+                <AppInput
+                  label="Username *"
+                  value={teacherUsername}
+                  onChangeText={setTeacherUsername}
+                  autoCapitalize="none"
+                />
+                <AppInput
+                  label="Email (optional)"
+                  value={teacherEmail}
+                  onChangeText={setTeacherEmail}
+                  autoCapitalize="none"
+                  keyboardType="email-address"
+                />
+                <AppInput
+                  label="Phone (optional)"
+                  value={teacherPhone}
+                  onChangeText={setTeacherPhone}
+                  keyboardType="phone-pad"
+                />
+                <AppInput
+                  label="Employee Number (optional — auto-generated if blank)"
+                  value={teacherEmployeeNo}
+                  onChangeText={setTeacherEmployeeNo}
+                />
+                <AppInput
+                  label="Qualification (optional)"
+                  value={teacherQualification}
+                  onChangeText={setTeacherQualification}
+                />
+                <AppInput
+                  label="Initial Password (8+ chars) *"
+                  value={teacherPassword}
+                  onChangeText={setTeacherPassword}
+                  secureTextEntry
+                />
+
+                <Text style={[typography.caption, { color: palette.textSecondary, marginBottom: 4 }]}>
+                  Assign Grades (optional)
+                </Text>
+                <View style={styles.chipRow}>
+                  {grades?.map((g) => {
+                    const active = teacherGradeIds.includes(g.id);
+                    return (
+                      <Pressable
+                        key={g.id}
+                        onPress={() => setTeacherGradeIds((prev) => toggleId(prev, g.id))}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? palette.accent : palette.surface,
+                            borderColor: active ? palette.accent : palette.border,
+                          },
+                        ]}
+                      >
+                        <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
+                          {pickLocalized(lang, g.nameEn, g.nameTa)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {allSubjects && allSubjects.length > 0 ? (
+                  <>
+                    <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 8, marginBottom: 4 }]}>
+                      Assign Subjects (optional)
+                    </Text>
+                    <View style={styles.chipRow}>
+                      {allSubjects.map((s) => {
+                        const active = teacherSubjectIds.includes(s.id);
+                        return (
+                          <Pressable
+                            key={s.id}
+                            onPress={() => setTeacherSubjectIds((prev) => toggleId(prev, s.id))}
+                            style={[
+                              styles.chip,
+                              {
+                                backgroundColor: active ? palette.accent : palette.surface,
+                                borderColor: active ? palette.accent : palette.border,
+                              },
+                            ]}
+                          >
+                            <Text style={[typography.caption, { color: active ? palette.accentText : palette.textPrimary }]}>
+                              {pickLocalized(lang, s.nameEn, s.nameTa)}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                ) : null}
+
+                {statusMsg ? (
+                  <Text style={[typography.caption, { color: statusMsg.ok ? palette.success : palette.danger, marginVertical: 8 }]}>
+                    {statusMsg.text}
+                  </Text>
+                ) : null}
+
+                <AppButton
+                  title="Create Teacher"
+                  style={{ marginTop: spacing.sm }}
+                  onPress={() => {
+                    if (!teacherFullName.trim() || teacherUsername.trim().length < 3 || teacherPassword.length < 8) {
+                      setStatusMsg({ ok: false, text: 'Enter full name, 3+ char username, and 8+ char password.' });
+                      return;
+                    }
+                    createTeacher.mutate();
+                  }}
+                  loading={createTeacher.isPending}
+                />
+              </>
+            )}
+          </AppCard>
+
+          <Text style={[typography.h2, { color: palette.textPrimary }]}>Students ({students?.length ?? 0})</Text>
+          {students?.map((st: any) => (
+            <AppCard key={st.id}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={[typography.h3, { color: palette.textPrimary, flex: 1 }]}>{st.user.fullName}</Text>
+                <AppBadge label={st.user.accountStatus || (st.user.isActive ? 'ACTIVE' : 'INACTIVE')} />
+              </View>
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                {st.admissionNumber} · {pickLocalized(lang, st.grade.nameEn, st.grade.nameTa)}
               </Text>
-            </Pressable>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                {st.user.accountStatus === 'ACTIVE' || (st.user.isActive && !st.user.accountStatus) ? (
+                  <AppButton
+                    title="Suspend"
+                    variant="outline"
+                    onPress={() => userStatusMut.mutate({ userId: st.user.id, status: 'SUSPENDED' })}
+                    style={{ flex: 1 }}
+                  />
+                ) : (
+                  <AppButton
+                    title="Activate"
+                    onPress={() => userStatusMut.mutate({ userId: st.user.id, status: 'ACTIVE' })}
+                    style={{ flex: 1 }}
+                  />
+                )}
+              </View>
+            </AppCard>
           ))}
-        </View>
 
-        {statusMsg ? (
-          <Text style={[typography.caption, { color: statusMsg.ok ? palette.success : palette.danger, marginBottom: 8 }]}>
-            {statusMsg.text}
-          </Text>
-        ) : null}
-
-        <AppButton
-          title={t('admin.registerStudent')}
-          onPress={() => {
-            if (!fullName.trim() || !username.trim() || !admissionNumber.trim() || password.length < 8) {
-              setStatusMsg({ ok: false, text: 'Enter name, username, admission number, and 8+ char password.' });
-              return;
-            }
-            createStudent.mutate();
-          }}
-          loading={createStudent.isPending}
-        />
-      </AppCard>
-
-      <Text style={[typography.h2, { color: palette.textPrimary }]}>Students ({students?.length ?? 0})</Text>
-      {students?.map((st: any) => (
-        <AppCard key={st.id}>
-          <Text style={[typography.h3, { color: palette.textPrimary }]}>{st.user.fullName}</Text>
-          <Text style={[typography.caption, { color: palette.textSecondary }]}>
-            {st.admissionNumber} · {pickLocalized(lang, st.grade.nameEn, st.grade.nameTa)}
-          </Text>
-        </AppCard>
-      ))}
-
-      <Text style={[typography.h2, { color: palette.textPrimary }]}>Teachers ({teachers?.length ?? 0})</Text>
-      {teachers?.map((tc: any) => (
-        <AppCard key={tc.id}>
-          <Text style={[typography.h3, { color: palette.textPrimary }]}>{tc.user.fullName}</Text>
-          <Text style={[typography.caption, { color: palette.textSecondary }]}>{tc.employeeNumber}</Text>
-        </AppCard>
-      ))}
+          <Text style={[typography.h2, { color: palette.textPrimary }]}>Teachers ({teachers?.length ?? 0})</Text>
+          {teachers?.map((tc: any) => (
+            <AppCard key={tc.id}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={[typography.h3, { color: palette.textPrimary, flex: 1 }]}>{tc.user.fullName}</Text>
+                <AppBadge label={tc.user.accountStatus || (tc.user.isActive ? 'ACTIVE' : 'INACTIVE')} />
+              </View>
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>{tc.employeeNumber}</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                {tc.user.accountStatus === 'ACTIVE' || (tc.user.isActive && !tc.user.accountStatus) ? (
+                  <AppButton
+                    title="Suspend"
+                    variant="outline"
+                    onPress={() => userStatusMut.mutate({ userId: tc.user.id, status: 'SUSPENDED' })}
+                    style={{ flex: 1 }}
+                  />
+                ) : (
+                  <AppButton
+                    title="Activate"
+                    onPress={() => userStatusMut.mutate({ userId: tc.user.id, status: 'ACTIVE' })}
+                    style={{ flex: 1 }}
+                  />
+                )}
+              </View>
+            </AppCard>
+          ))}
+        </>
+      ) : null}
     </ScreenContainer>
   );
 };
@@ -231,7 +574,12 @@ export const AdminApprovalsScreen: React.FC = () => {
   const { palette } = useTheme();
   const lang = usePreferencesStore((s) => s.language);
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'content' | 'assessments' | 'policies'>('assessments');
+  const [tab, setTab] = useState<'content' | 'assessments' | 'lessons' | 'policies'>('assessments');
+  const [showAddMaterialForm, setShowAddMaterialForm] = useState(false);
+  const [editingMaterial, setEditingMaterial] = useState<LearningMaterial | null>(null);
+  const [newSylTitle, setNewSylTitle] = useState('');
+  const [newSylVersion, setNewSylVersion] = useState('v1');
+  const [lessonHistMap, setLessonHistMap] = useState<Record<string, any[]>>({});
   const [statusFilter, setStatusFilter] = useState<string>('PENDING_APPROVAL');
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [historyMap, setHistoryMap] = useState<Record<string, any[]>>({});
@@ -272,9 +620,71 @@ export const AdminApprovalsScreen: React.FC = () => {
     queryFn: assessmentsApi.getPolicies,
   });
 
+  const { data: grades } = useQuery({ queryKey: ['grades'], enabled: tab === 'lessons', queryFn: academicsApi.getGrades });
+  const { data: subjects } = useQuery({ queryKey: ['subjects'], enabled: tab === 'lessons', queryFn: () => academicsApi.getSubjects() });
+
+  const { data: pendingLessons, isLoading: lessonsLoading } = useQuery({
+    queryKey: ['admin-pending-lessons'],
+    enabled: tab === 'lessons',
+    queryFn: () => lessonsApi.list({ status: 'SUBMITTED_FOR_REVIEW' }),
+  });
+
+  const createSyllabusMut = useMutation({
+    mutationFn: () =>
+      lessonsApi.createSyllabus({
+        gradeId: grades![0].id,
+        subjectId: subjects![0].id,
+        versionLabel: newSylVersion.trim() || 'v1',
+        title: newSylTitle.trim(),
+      }),
+    onSuccess: () => {
+      setNewSylTitle('');
+      setFeedback('Syllabus created.');
+      qc.invalidateQueries({ queryKey: ['lesson-hierarchy'] });
+    },
+    onError: (err: any) => setFeedback(err?.response?.data?.error?.message || 'Failed to create syllabus.'),
+  });
+
+  const decideLessonMut = useMutation({
+    mutationFn: ({
+      id,
+      decision,
+      comment,
+      autoPublish,
+    }: {
+      id: string;
+      decision: 'APPROVE' | 'REQUEST_CHANGES' | 'PUBLISH' | 'ARCHIVE';
+      comment?: string;
+      autoPublish?: boolean;
+    }) => lessonsApi.decide(id, { decision, comment, autoPublish }),
+    onSuccess: () => {
+      setFeedback('Lesson decision saved.');
+      qc.invalidateQueries({ queryKey: ['admin-pending-lessons'] });
+      qc.invalidateQueries({ queryKey: ['lesson-hierarchy'] });
+    },
+    onError: (err: any) => setFeedback(err?.response?.data?.error?.message || 'Failed to save lesson decision.'),
+  });
+
+  const toggleLessonHistory = async (lessonId: string) => {
+    if (lessonHistMap[lessonId]) {
+      setLessonHistMap((p) => {
+        const next = { ...p };
+        delete next[lessonId];
+        return next;
+      });
+      return;
+    }
+    try {
+      const logs = await lessonsApi.getHistory(lessonId);
+      setLessonHistMap((p) => ({ ...p, [lessonId]: logs }));
+    } catch {
+      setFeedback('Failed to load lesson history.');
+    }
+  };
+
   const updatePolicyMutation = useMutation({
     mutationFn: (payload: {
-      entityType: 'EXAMINATION' | 'ASSIGNMENT';
+      entityType: 'EXAMINATION' | 'ASSIGNMENT' | 'LESSON';
       categoryKey: string;
       policyMode: 'DIRECT_PUBLISH' | 'OPTIONAL_APPROVAL' | 'MANDATORY_ADMIN_APPROVAL';
     }) => assessmentsApi.updatePolicy(payload),
@@ -368,12 +778,13 @@ export const AdminApprovalsScreen: React.FC = () => {
 
       <SegmentedTabs
         options={[
-          { key: 'assessments', label: 'Assessments', badgeCount: pendingAssessCount },
+          { key: 'assessments', label: 'Assess', badgeCount: pendingAssessCount },
+          { key: 'lessons', label: 'Lessons', badgeCount: pendingLessons?.length ?? 0 },
           { key: 'content', label: 'Content', badgeCount: pending?.length ?? 0 },
           { key: 'policies', label: 'Policies' },
         ]}
         activeKey={tab}
-        onSelect={(key) => setTab(key as 'content' | 'assessments' | 'policies')}
+        onSelect={(key) => setTab(key as 'content' | 'assessments' | 'lessons' | 'policies')}
       />
 
       {feedback ? <Text style={[typography.caption, { color: palette.accent }]}>{feedback}</Text> : null}
@@ -544,6 +955,93 @@ export const AdminApprovalsScreen: React.FC = () => {
             </AppCard>
           ))}
         </>
+      ) : tab === 'lessons' ? (
+        <>
+          <AppCard>
+            <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: spacing.xs }]}>
+              Quick Create Syllabus
+            </Text>
+            <AppInput placeholder="Syllabus Title" value={newSylTitle} onChangeText={setNewSylTitle} />
+            <AppInput placeholder="Version (e.g. 2026-v1)" value={newSylVersion} onChangeText={setNewSylVersion} />
+            <AppButton
+              title="Create Syllabus"
+              disabled={!grades?.length || !subjects?.length || newSylTitle.trim().length < 2}
+              loading={createSyllabusMut.isPending}
+              onPress={() => createSyllabusMut.mutate()}
+            />
+          </AppCard>
+
+          {lessonsLoading ? <StateNotice title={t('common.loading')} /> : null}
+          {!lessonsLoading && (!pendingLessons || pendingLessons.length === 0) ? (
+            <StateNotice title="No lessons pending review" />
+          ) : null}
+
+          {pendingLessons?.map((les: any) => (
+            <AppCard glass key={les.id}>
+              <View style={styles.rowBetween}>
+                <AppBadge label={les.status.replace(/_/g, ' ')} inverted />
+                <AppBadge label={`v${les.version}`} />
+              </View>
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 6 }]}>
+                {pickLocalized(lang, les.titleEn, les.titleTa)}
+              </Text>
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                {les._count?.sections ?? 0} sections · {les._count?.resources ?? 0} resources
+              </Text>
+              <AppInput
+                placeholder="Comment (required for Request Changes)"
+                value={reasons[les.id] ?? ''}
+                onChangeText={(txt: string) => setReasons((p) => ({ ...p, [les.id]: txt }))}
+                style={{ marginTop: spacing.xs }}
+              />
+              <View style={[styles.rowGap, { flexWrap: 'wrap' }]}>
+                <AppButton
+                  title="Approve & Publish"
+                  onPress={() =>
+                    decideLessonMut.mutate({
+                      id: les.id,
+                      decision: 'APPROVE',
+                      autoPublish: true,
+                      comment: reasons[les.id] || 'Approved',
+                    })
+                  }
+                  style={{ flex: 1 }}
+                />
+                <AppButton
+                  title="Changes"
+                  variant="outline"
+                  onPress={() => {
+                    const comment = (reasons[les.id] || '').trim();
+                    if (!comment) {
+                      setFeedback('Enter a comment before requesting changes.');
+                      return;
+                    }
+                    decideLessonMut.mutate({ id: les.id, decision: 'REQUEST_CHANGES', comment });
+                  }}
+                />
+                <AppButton
+                  title="Archive"
+                  variant="outline"
+                  onPress={() => decideLessonMut.mutate({ id: les.id, decision: 'ARCHIVE' })}
+                />
+                <AppButton
+                  title={lessonHistMap[les.id] ? 'Hide Log' : 'History'}
+                  variant="outline"
+                  onPress={() => toggleLessonHistory(les.id)}
+                />
+              </View>
+              {lessonHistMap[les.id] ? (
+                <View style={{ marginTop: spacing.xs, gap: 2 }}>
+                  {lessonHistMap[les.id].map((h: any) => (
+                    <Text key={h.id} style={[typography.caption, { color: palette.textSecondary }]}>
+                      • {h.toStatus} (v{h.version}) by {h.actor?.fullName} — {h.comment || ''}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </AppCard>
+          ))}
+        </>
       ) : tab === 'policies' ? (
         <>
           {policiesLoading ? <StateNotice title={t('common.loading')} /> : null}
@@ -606,11 +1104,76 @@ export const AdminApprovalsScreen: React.FC = () => {
                   </View>
                 </AppCard>
               ))}
+
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: spacing.sm }]}>
+                Lesson Policies
+              </Text>
+              {(policiesData.lessons ?? []).map((pol) => (
+                <AppCard key={`les-${pol.categoryKey}`}>
+                  <View style={styles.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[typography.bodyMedium, { color: palette.textPrimary, fontWeight: '700' }]}>
+                        {pol.categoryKey}
+                      </Text>
+                      <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                        {pol.policyMode.replace(/_/g, ' ')}
+                      </Text>
+                    </View>
+                    <AppButton
+                      title="Change"
+                      variant="outline"
+                      onPress={() =>
+                        updatePolicyMutation.mutate({
+                          entityType: 'LESSON',
+                          categoryKey: pol.categoryKey,
+                          policyMode: nextPolicyMode(pol.policyMode),
+                        })
+                      }
+                      loading={updatePolicyMutation.isPending}
+                    />
+                  </View>
+                </AppCard>
+              ))}
             </>
           ) : null}
         </>
       ) : (
         <>
+          <AppButton
+            title={
+              showAddMaterialForm || editingMaterial
+                ? 'Hide Add Learning Material Form'
+                : '+ Add Learning Material'
+            }
+            variant={showAddMaterialForm || editingMaterial ? 'outline' : 'primary'}
+            onPress={() => {
+              if (showAddMaterialForm || editingMaterial) {
+                setShowAddMaterialForm(false);
+                setEditingMaterial(null);
+              } else {
+                setShowAddMaterialForm(true);
+              }
+            }}
+            style={{ marginBottom: spacing.sm }}
+          />
+
+          {showAddMaterialForm || editingMaterial ? (
+            <AddLearningMaterialForm
+              mode="admin"
+              editingMaterial={editingMaterial}
+              onSaved={() => {
+                if (editingMaterial) setEditingMaterial(null);
+              }}
+              onCancelEdit={() => {
+                setEditingMaterial(null);
+                setShowAddMaterialForm(false);
+              }}
+            />
+          ) : null}
+
+          <Text style={[typography.h2, { color: palette.textPrimary, marginTop: spacing.xs }]}>
+            Pending Approvals ({pending?.length ?? 0})
+          </Text>
           {isLoading ? <StateNotice title={t('common.loading')} /> : null}
           {pending && pending.length === 0 ? <StateNotice title="All content reviewed" /> : null}
 
@@ -644,6 +1207,14 @@ export const AdminApprovalsScreen: React.FC = () => {
               </View>
             </AppCard>
           ))}
+
+          <ContentDashboardList
+            mode="admin"
+            onEdit={(material) => {
+              setEditingMaterial(material);
+              setShowAddMaterialForm(true);
+            }}
+          />
         </>
       )}
     </ScreenContainer>
@@ -895,9 +1466,9 @@ export const AdminBroadcastScreen: React.FC = () => {
       <AppCard>
         <View style={styles.chipRow}>
           {([
-            { key: 'MEDIUM', color: '#2563EB' },
-            { key: 'IMPORTANT', color: '#F97316' },
-            { key: 'HIGHEST', color: '#DC2626' },
+            { key: 'MEDIUM', color: palette.info },
+            { key: 'IMPORTANT', color: palette.warning },
+            { key: 'HIGHEST', color: palette.danger },
           ] as const).map((pr) => (
             <Pressable
               key={pr.key}

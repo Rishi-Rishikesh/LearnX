@@ -3,8 +3,10 @@ import multer from 'multer';
 import {
   ApprovalPolicyMode,
   AssessmentCategory,
+  AssessmentCoverageType,
   AssessmentEntityType,
   AssessmentStatus,
+  AssessmentVisibilityScope,
   AssignmentWorkCategory,
   NotificationPriority,
   NotificationType,
@@ -43,6 +45,7 @@ import {
   buildAssignmentAnalytics,
   computeStudentPartCompletion,
 } from './assignmentMetrics.service';
+import { validateCoverageTargets } from '../lessons/lessonCoverage.service';
 
 const router = Router();
 router.use(authenticate);
@@ -74,6 +77,11 @@ const createAssignmentSchema = z.object({
   instructionsEn: z.string().min(2).optional(),
   instructionsTa: z.string().min(2).optional(),
   workCategory: z.nativeEnum(AssignmentWorkCategory).default(AssignmentWorkCategory.HOMEWORK),
+  coverageType: z.nativeEnum(AssessmentCoverageType).default(AssessmentCoverageType.SUBJECT_WIDE),
+  visibilityScope: z.nativeEnum(AssessmentVisibilityScope).default(AssessmentVisibilityScope.BOTH),
+  lessonIds: z.array(z.string().min(1)).optional(),
+  chapterIds: z.array(z.string().min(1)).optional(),
+  unitIds: z.array(z.string().min(1)).optional(),
   customCategory: z.string().trim().max(60).optional().nullable(),
   isGraded: z.boolean().default(true),
   maxMarks: z.number().positive().default(100),
@@ -141,7 +149,13 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         ...(gradeId ? { gradeId } : {}),
         ...(subjectId ? { subjectId } : {}),
         ...studentSubjectFilter,
-        ...(req.user!.role === UserRole.STUDENT ? { isPublished: true, approvalStatus: AssessmentStatus.PUBLISHED } : {}),
+        ...(req.user!.role === UserRole.STUDENT
+          ? {
+              isPublished: true,
+              approvalStatus: AssessmentStatus.PUBLISHED,
+              visibilityScope: { not: AssessmentVisibilityScope.LESSON_ONLY },
+            }
+          : {}),
         ...(req.user!.role === UserRole.TEACHER ? { teacherId: req.user!.teacherId } : {}),
       },
       orderBy: { dueDate: 'asc' },
@@ -222,6 +236,20 @@ router.post(
       const teacherCanDirectPublish = policyMode === ApprovalPolicyMode.DIRECT_PUBLISH;
       const shouldPublish = Boolean(data.isPublished) && (isAdmin || teacherCanDirectPublish);
 
+      const hasCoverageInput =
+        data.coverageType !== AssessmentCoverageType.SUBJECT_WIDE ||
+        Boolean(data.lessonIds?.length || data.chapterIds?.length || data.unitIds?.length);
+      const validatedCoverage = hasCoverageInput
+        ? await validateCoverageTargets({
+            gradeId: data.gradeId,
+            subjectId: data.subjectId,
+            coverageType: data.coverageType,
+            lessonIds: data.lessonIds,
+            chapterIds: data.chapterIds,
+            unitIds: data.unitIds,
+          })
+        : { lessonIds: [], chapterIds: [], unitIds: [] };
+
       const created = await prisma.assignment.create({
         data: {
           gradeId: data.gradeId,
@@ -234,6 +262,8 @@ router.post(
           instructionsEn,
           instructionsTa,
           workCategory: data.workCategory,
+          coverageType: data.coverageType,
+          visibilityScope: data.visibilityScope,
           customCategory: data.customCategory ?? null,
           isGraded: data.isGraded,
           maxMarks: data.maxMarks,
@@ -250,6 +280,15 @@ router.post(
           isPublished: shouldPublish,
           version: 1,
           ...attachmentFields,
+          ...(validatedCoverage.lessonIds.length > 0
+            ? { lessonLinks: { create: validatedCoverage.lessonIds.map((lessonId) => ({ lessonId })) } }
+            : {}),
+          ...(validatedCoverage.chapterIds.length > 0
+            ? { chapterLinks: { create: validatedCoverage.chapterIds.map((chapterId) => ({ chapterId })) } }
+            : {}),
+          ...(validatedCoverage.unitIds.length > 0
+            ? { unitLinks: { create: validatedCoverage.unitIds.map((unitId) => ({ unitId })) } }
+            : {}),
           ...(data.parts && data.parts.length > 0
             ? {
                 parts: {
@@ -379,7 +418,11 @@ router.get('/:id/attachment', async (req: Request, res: Response, next: NextFunc
           sizeBytes: assignment.attachmentSizeBytes ?? assignment.attachmentObject.sizeBytes,
         });
       }
-      if (assignment.attachmentObject.driver === 'r2' || assignment.attachmentObject.driver === 's3') {
+      if (
+        assignment.attachmentObject.driver === 'b2' ||
+        assignment.attachmentObject.driver === 'r2' ||
+        assignment.attachmentObject.driver === 's3'
+      ) {
         return res.redirect(302, signed.url);
       }
       return res.download(
@@ -577,7 +620,11 @@ router.get('/submissions/:submissionId/file', async (req: Request, res: Response
           sizeBytes: sub.sizeBytesBig ?? sub.fileObject.sizeBytes,
         });
       }
-      if (sub.fileObject.driver === 'r2' || sub.fileObject.driver === 's3') {
+      if (
+        sub.fileObject.driver === 'b2' ||
+        sub.fileObject.driver === 'r2' ||
+        sub.fileObject.driver === 's3'
+      ) {
         return res.redirect(302, signed.url);
       }
       return res.download(resolveSafeFilePath(sub.fileObject.storageKey), sub.fileName || sub.fileObject.originalName);

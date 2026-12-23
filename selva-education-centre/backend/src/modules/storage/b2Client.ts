@@ -43,23 +43,35 @@ export function hasB2Credentials(): boolean {
   );
 }
 
+function stripQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function normalizeB2Endpoint(rawEndpoint: string, bucket?: string): string {
-  let clean = rawEndpoint.trim().replace(/\/+$/, '');
+  let clean = stripQuotes(rawEndpoint).replace(/\/+$/, '');
   if (!clean) return '';
-  if (!/^https?:\/\//i.test(clean)) {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
     clean = `https://${clean}`;
   }
-  if (bucket && clean.endsWith(`/${bucket}`)) {
-    clean = clean.slice(0, -(bucket.length + 1));
+  const cleanBucket = bucket ? stripQuotes(bucket) : '';
+  if (cleanBucket && clean.endsWith(`/${cleanBucket}`)) {
+    clean = clean.slice(0, -(cleanBucket.length + 1));
   }
   return clean;
 }
 
 export function getB2Config(overrides?: Partial<B2Config>): B2Config {
-  const bucket = (overrides?.bucket ?? env.B2_BUCKET_NAME).trim();
-  const region = (overrides?.region ?? env.B2_REGION).trim();
-  const keyId = (overrides?.keyId ?? env.B2_KEY_ID).trim();
-  const applicationKey = (overrides?.applicationKey ?? env.B2_APPLICATION_KEY).trim();
+  const bucket = stripQuotes(overrides?.bucket ?? env.B2_BUCKET_NAME);
+  const region = stripQuotes(overrides?.region ?? env.B2_REGION);
+  const keyId = stripQuotes(overrides?.keyId ?? env.B2_KEY_ID);
+  const applicationKey = stripQuotes(overrides?.applicationKey ?? env.B2_APPLICATION_KEY);
   const endpoint = normalizeB2Endpoint(overrides?.endpoint ?? env.B2_ENDPOINT, bucket);
   const signedUrlTtlSeconds = overrides?.signedUrlTtlSeconds ?? env.B2_SIGNED_URL_TTL_SECONDS;
   const maxFileSizeMb = overrides?.maxFileSizeMb ?? env.B2_MAX_FILE_SIZE_MB;
@@ -70,6 +82,25 @@ export function getB2Config(overrides?: Partial<B2Config>): B2Config {
       503,
       'STORAGE_NOT_CONFIGURED',
       'Backblaze B2 credentials are not configured in environment variables',
+    );
+  }
+
+  let parsed: URL;
+  try {
+    if (/[<>\s]/.test(endpoint)) throw new Error('placeholder');
+    parsed = new URL(endpoint);
+  } catch {
+    throw new AppError(
+      503,
+      'STORAGE_CONFIG_INVALID',
+      'Backblaze B2 endpoint URL is invalid. Verify B2_ENDPOINT in backend .env (must be a valid https:// URL without quotes or placeholders).',
+    );
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
+    throw new AppError(
+      503,
+      'STORAGE_CONFIG_INVALID',
+      'Backblaze B2 endpoint URL must use https:// and include a valid hostname.',
     );
   }
 

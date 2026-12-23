@@ -15,25 +15,70 @@ export function isR2DriverEnabled(): boolean {
   return env.STORAGE_DRIVER === 'r2' || env.STORAGE_DRIVER === 's3';
 }
 
+export function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function normalizeR2Endpoint(rawEndpoint: string, bucket: string): string {
-  let clean = rawEndpoint.trim().replace(/\/+$/, '');
-  if (bucket && clean.endsWith(`/${bucket}`)) {
-    clean = clean.slice(0, -(bucket.length + 1));
+  let clean = stripWrappingQuotes(rawEndpoint);
+  if (!clean) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+  clean = clean.replace(/\/+$/, '');
+  const cleanBucket = stripWrappingQuotes(bucket);
+  if (cleanBucket && clean.endsWith(`/${cleanBucket}`)) {
+    clean = clean.slice(0, -(cleanBucket.length + 1));
   }
   return clean;
 }
 
+export function validateStorageEndpointUrl(endpoint: string, providerLabel: string): URL {
+  if (!endpoint || /[<>\s]/.test(endpoint)) {
+    throw new AppError(
+      503,
+      'STORAGE_CONFIG_INVALID',
+      `${providerLabel} endpoint URL is invalid. Verify endpoint/account configuration in backend .env (must be a valid https:// URL without quotes or placeholders).`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new AppError(
+      503,
+      'STORAGE_CONFIG_INVALID',
+      `${providerLabel} endpoint URL is invalid. Verify endpoint/account configuration in backend .env (must be a valid https:// URL without quotes or placeholders).`,
+    );
+  }
+  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
+    throw new AppError(
+      503,
+      'STORAGE_CONFIG_INVALID',
+      `${providerLabel} endpoint URL must use https:// (or http:// for local testing) and include a valid hostname.`,
+    );
+  }
+  return parsed;
+}
+
 export function getR2Config(overrides?: Partial<R2Config>): R2Config {
-  const bucket = (overrides?.bucket ?? env.R2_BUCKET_NAME).trim();
-  const accessKeyId = (overrides?.accessKeyId ?? env.R2_ACCESS_KEY_ID).trim();
-  const secretAccessKey = (overrides?.secretAccessKey ?? env.R2_SECRET_ACCESS_KEY).trim();
-  const region = (overrides?.region ?? env.R2_REGION ?? 'auto').trim() || 'auto';
+  const bucket = stripWrappingQuotes(overrides?.bucket ?? env.R2_BUCKET_NAME);
+  const accessKeyId = stripWrappingQuotes(overrides?.accessKeyId ?? env.R2_ACCESS_KEY_ID);
+  const secretAccessKey = stripWrappingQuotes(overrides?.secretAccessKey ?? env.R2_SECRET_ACCESS_KEY);
+  const region = stripWrappingQuotes(overrides?.region ?? env.R2_REGION ?? 'auto') || 'auto';
   const signedUrlTtlSeconds = overrides?.signedUrlTtlSeconds ?? env.R2_SIGNED_URL_TTL_SECONDS;
+  const accountId = stripWrappingQuotes(env.R2_ACCOUNT_ID);
+  const overrideOrEnvEndpoint = stripWrappingQuotes(overrides?.endpoint ?? env.R2_ENDPOINT);
 
   const rawEndpoint =
-    overrides?.endpoint?.trim() ||
-    env.R2_ENDPOINT.trim() ||
-    (env.R2_ACCOUNT_ID.trim() ? `https://${env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com` : '');
+    overrideOrEnvEndpoint || (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '');
 
   const endpoint = normalizeR2Endpoint(rawEndpoint, bucket);
 
@@ -44,6 +89,8 @@ export function getR2Config(overrides?: Partial<R2Config>): R2Config {
       'Cloudflare R2 credentials are not configured in environment variables',
     );
   }
+
+  validateStorageEndpointUrl(endpoint, 'Cloudflare R2');
 
   return { endpoint, bucket, accessKeyId, secretAccessKey, region, signedUrlTtlSeconds };
 }
@@ -101,7 +148,8 @@ export function presignR2Url(opts: {
   config?: R2Config;
 }): string {
   const cfg = opts.config ?? getR2Config();
-  const parsedEndpoint = new URL(cfg.endpoint);
+  const normalizedEndpoint = normalizeR2Endpoint(cfg.endpoint, cfg.bucket);
+  const parsedEndpoint = validateStorageEndpointUrl(normalizedEndpoint, 'Cloudflare R2');
   const host = parsedEndpoint.host;
   const now = opts.now ?? new Date();
   const { amzDate, dateStamp } = formatAmzDate(now);
@@ -146,7 +194,8 @@ export async function signedR2Fetch(opts: {
   config?: R2Config;
 }): Promise<Response> {
   const cfg = opts.config ?? getR2Config();
-  const parsedEndpoint = new URL(cfg.endpoint);
+  const normalizedEndpoint = normalizeR2Endpoint(cfg.endpoint, cfg.bucket);
+  const parsedEndpoint = validateStorageEndpointUrl(normalizedEndpoint, 'Cloudflare R2');
   const host = parsedEndpoint.host;
   const now = opts.now ?? new Date();
   const { amzDate, dateStamp } = formatAmzDate(now);

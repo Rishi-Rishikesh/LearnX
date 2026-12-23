@@ -44,16 +44,109 @@ export interface Topic {
   sortOrder: number;
 }
 
+export type UserAccountStatus =
+  | 'PENDING_EMAIL_VERIFICATION'
+  | 'PENDING_ADMIN_APPROVAL'
+  | 'ACTIVE'
+  | 'REJECTED'
+  | 'INACTIVE'
+  | 'DEACTIVATED'
+  | 'SUSPENDED'
+  | 'BLOCKED';
+
+export type EducationLevelGroup = 'PRIMARY' | 'SECONDARY_OL' | 'ADVANCED_AL';
+
+export interface SiblingEntry {
+  fullName: string;
+  gradeId?: string | null;
+  gradeName?: string | null;
+  subjects?: string[];
+  relationship: string;
+}
+
+export interface RegistrationGradeOption extends Grade {
+  educationLevel: EducationLevelGroup;
+  subjects: Subject[];
+}
+
+export interface RegistrationOptionsResponse {
+  grades: RegistrationGradeOption[];
+  subjects: Subject[];
+  academicYears: Array<{
+    id: string;
+    name: string;
+    isCurrent: boolean;
+    startDate?: string;
+    endDate?: string;
+  }>;
+  institutionContact: {
+    institutionNameEn: string;
+    institutionNameTa: string;
+    contactEmail?: string | null;
+    contactPhone?: string | null;
+    addressEn?: string | null;
+    addressTa?: string | null;
+  };
+}
+
+export interface RegistrationApplicationStatusResponse {
+  applicationId: string;
+  role: UserRole;
+  accountStatus: UserAccountStatus;
+  applicationStatus: string;
+  emailVerified: boolean;
+  submittedAt: string;
+  lastResubmittedAt?: string | null;
+  reviewedAt?: string | null;
+  resubmissionCount: number;
+  maxResubmissions: number;
+  remainingResubmissions: number;
+  isLockedAfterMax: boolean;
+  rejectionReason?: string | null;
+  fieldsToCorrect: string[];
+  applicant: {
+    id: string;
+    username: string;
+    email?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    fullName: string;
+    gender?: string | null;
+    cityTown?: string | null;
+    phone?: string | null;
+    profileImageUrl?: string | null;
+    student?: any;
+    teacher?: any;
+  };
+  history: Array<{
+    id: string;
+    eventType: string;
+    resubmissionNumber: number;
+    reason?: string | null;
+    fieldsToCorrectJson?: string[] | null;
+    createdAt: string;
+  }>;
+  supportContact: {
+    institutionNameEn: string;
+    institutionNameTa: string;
+    contactEmail?: string | null;
+    contactPhone?: string | null;
+  };
+}
 export interface UserProfile {
   id: string;
   username: string;
   email?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
   fullName: string;
+  gender?: string | null;
+  cityTown?: string | null;
   phone?: string | null;
   profileImageUrl?: string | null;
   role: UserRole;
   preferredLanguage: AppLanguage;
-  accountStatus?: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+  accountStatus?: UserAccountStatus;
   isActive: boolean;
   student?: {
     id: string;
@@ -97,7 +190,13 @@ export type MaterialCategory =
   | 'DIAGRAM'
   | 'PRACTICAL'
   | 'MODEL_PAPER'
-  | 'VIDEO_LESSON';
+  | 'VIDEO_LESSON'
+  | 'LESSON'
+  | 'IMPORTANT_NOTES'
+  | 'OTHER';
+
+export type MaterialResourceFormat = 'VIDEO' | 'FILE' | 'WRITTEN';
+export type MaterialLinkScope = 'LESSON' | 'CHAPTER' | 'TOPIC' | 'UNIT';
 
 export type ApprovalStatus = 'DRAFT' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -127,6 +226,9 @@ export interface LearningMaterial {
   subjectId: string;
   moduleId?: string | null;
   topicId?: string | null;
+  unitId?: string | null;
+  chapterId?: string | null;
+  lessonId?: string | null;
   titleEn: string;
   titleTa: string;
   descriptionEn?: string | null;
@@ -134,16 +236,27 @@ export interface LearningMaterial {
   bodyEn?: string | null;
   bodyTa?: string | null;
   category: MaterialCategory;
+  customCategoryName?: string | null;
+  resourceFormat?: MaterialResourceFormat | null;
+  marks?: number | string | null;
   language: 'EN' | 'TA' | 'BOTH';
   approvalStatus: ApprovalStatus;
   isPublished?: boolean;
+  isActive?: boolean;
+  archivedAt?: string | null;
+  publishedByUserId?: string | null;
   rejectionReason?: string | null;
   grade?: Grade;
   subject?: Subject;
   module?: LearningModule | null;
   topic?: Topic | null;
+  unit?: { id: string; titleEn: string; titleTa: string } | null;
+  chapter?: { id: string; titleEn: string; titleTa: string } | null;
+  lesson?: { id: string; titleEn: string; titleTa: string } | null;
+  createdBy?: { id: string; fullName: string; role?: UserRole } | null;
   files?: MaterialFile[];
   bookmarks?: Array<{ id: string }>;
+  views?: Array<{ id: string; viewCount: number; lastViewedAt: string; completedAt?: string | null }>;
   createdAt: string;
 }
 
@@ -328,6 +441,143 @@ export interface ExamQuestionItem {
   }> | null;
   marks: string | number;
   topic?: { id: string; titleEn: string; titleTa: string } | null;
+}
+
+export type LessonDifficulty = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
+export type LessonPublishStatus =
+  | 'DRAFT'
+  | 'SUBMITTED_FOR_REVIEW'
+  | 'CHANGES_REQUESTED'
+  | 'APPROVED'
+  | 'PUBLISHED'
+  | 'ARCHIVED';
+export type LessonSectionType =
+  | 'INTRODUCTION'
+  | 'OBJECTIVES'
+  | 'EXPLANATION'
+  | 'DEFINITION'
+  | 'FORMULA'
+  | 'WORKED_EXAMPLE'
+  | 'STEP_SOLUTION'
+  | 'DIAGRAM'
+  | 'EXPERIMENT'
+  | 'OBSERVATION'
+  | 'APPLICATION'
+  | 'SUMMARY'
+  | 'PRACTICE';
+export type AssessmentCoverageType =
+  | 'SINGLE_LESSON'
+  | 'MULTI_LESSON'
+  | 'CHAPTER'
+  | 'UNIT'
+  | 'SUBJECT_WIDE';
+export type AssessmentVisibilityScope = 'LESSON_ONLY' | 'GLOBAL_ONLY' | 'BOTH';
+
+export interface LessonSectionItem {
+  id: string;
+  lessonId: string;
+  sectionType: LessonSectionType;
+  title: string;
+  content: string;
+  mathOrScienceMetaJson?: Record<string, unknown> | null;
+  diagramUrl?: string | null;
+  diagramPublicId?: string | null;
+  sortOrder: number;
+  isPractice: boolean;
+}
+
+export interface LessonResourceItem {
+  id: string;
+  lessonId: string;
+  storageProvider: 'b2' | 'cloudinary' | 'external' | string;
+  storedObjectId?: string | null;
+  cloudinaryUrl?: string | null;
+  externalUrl?: string | null;
+  fileName: string;
+  mimeType: string;
+  sizeBytes?: number | null;
+  resourceType: string;
+  sortOrder: number;
+}
+
+export interface StudentRecommendationItem {
+  type: 'INCOMPLETE_LESSON' | 'INCOMPLETE_PRACTICE' | 'PENDING_ASSIGNMENT' | 'REVISION_RECOMMENDED';
+  titleEn: string;
+  titleTa: string;
+  reason: string;
+  targetType: 'LESSON' | 'ASSIGNMENT';
+  targetId: string;
+  subjectName?: string;
+}
+
+export interface LessonDetailResponse {
+  id: string;
+  gradeId: string;
+  subjectId: string;
+  syllabusId: string;
+  unitId: string;
+  chapterId: string;
+  titleEn: string;
+  titleTa: string;
+  descriptionEn?: string | null;
+  descriptionTa?: string | null;
+  objectivesJson?: string[] | null;
+  outcomesJson?: string[] | null;
+  prerequisitesText?: string | null;
+  estimatedMinutes: number;
+  difficulty: LessonDifficulty;
+  status: LessonPublishStatus;
+  isPublished: boolean;
+  version: number;
+  grade?: Grade;
+  subject?: Subject;
+  unit?: { id: string; titleEn: string; titleTa: string };
+  chapter?: { id: string; titleEn: string; titleTa: string };
+  sections: LessonSectionItem[];
+  resources: LessonResourceItem[];
+  prevLesson?: { id: string; titleEn: string; titleTa: string } | null;
+  nextLesson?: { id: string; titleEn: string; titleTa: string } | null;
+  studentProgress?: {
+    id: string;
+    lastSectionId?: string | null;
+    completedSectionIdsJson?: string[] | null;
+    practiceCompleted: boolean;
+    completedAt?: string | null;
+  } | null;
+  isBookmarked: boolean;
+  relatedMaterials?: Array<LearningMaterial & { linkScope?: MaterialLinkScope }>;
+  relatedAssessments?: {
+    assignments: Array<{
+      id: string;
+      titleEn: string;
+      titleTa: string;
+      coverageType: AssessmentCoverageType;
+      workCategory: string;
+      isGraded: boolean;
+      maxMarks: number | null;
+      dueDate: string;
+      submissionStatus?: string | null;
+      marks?: number | null;
+      feedback?: string | null;
+      availabilityStatus: string;
+    }>;
+    examinations: Array<{
+      id: string;
+      titleEn: string;
+      titleTa: string;
+      examType: string;
+      coverageType: AssessmentCoverageType;
+      durationMinutes: number;
+      totalMarks: number;
+      startTime: string;
+      endTime: string;
+      resultsPublished: boolean;
+      attemptStatus?: string | null;
+      totalMarksObtained?: number | null;
+      percentage?: number | null;
+      availabilityStatus: string;
+    }>;
+  };
 }
 
 export interface Examination {

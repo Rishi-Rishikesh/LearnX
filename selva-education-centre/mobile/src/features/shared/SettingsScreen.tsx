@@ -121,14 +121,14 @@ export const SettingsScreen: React.FC<{ navigation?: any }> = ({ navigation }) =
               },
               {
                 key: 'black',
-                label: 'Black',
+                label: 'Charcoal',
                 icon: 'moon' as const,
-                bg: '#111827',
-                wave1: 'rgba(249,115,22,0.40)',
-                wave2: 'rgba(251,191,36,0.28)',
-                orb: 'rgba(249,115,22,0.32)',
-                text: '#F9FAFB',
-                sub: '',
+                bg: '#151923',
+                wave1: 'rgba(220,53,69,0.34)',
+                wave2: 'rgba(41,50,68,0.65)',
+                orb: 'rgba(220,53,69,0.26)',
+                text: '#F1F3F5',
+                sub: 'Recommended',
               },
               {
                 key: 'orange',
@@ -150,7 +150,7 @@ export const SettingsScreen: React.FC<{ navigation?: any }> = ({ navigation }) =
                 wave2: 'rgba(20,184,166,0.35)',
                 orb: 'rgba(153,246,228,0.42)',
                 text: '#FFFFFF',
-                sub: 'Recommended',
+                sub: '',
               },
             ] as const
           ).map((item) => {

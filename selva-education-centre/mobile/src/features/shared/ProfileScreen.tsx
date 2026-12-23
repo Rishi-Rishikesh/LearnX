@@ -50,6 +50,33 @@ export const ProfileScreen: React.FC = () => {
 
   const [previewAvatar, setPreviewAvatar] = useState<PickedAvatar | null>(null);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [showChangeForm, setShowChangeForm] = useState(false);
+  const [changeType, setChangeType] = useState<'GRADE_CHANGE' | 'SUBJECT_CHANGE' | 'CLASS_ASSIGNMENT_CHANGE'>(
+    'SUBJECT_CHANGE',
+  );
+  const [changeReason, setChangeReason] = useState('');
+
+  const { data: myChangeRequests } = useQuery({
+    queryKey: ['my-change-requests'],
+    enabled: Boolean(profile && profile.role !== 'ADMIN'),
+    queryFn: profileApi.listChangeRequests,
+  });
+
+  const submitChangeMutation = useMutation({
+    mutationFn: () =>
+      profileApi.submitChangeRequest({
+        requestType: changeType,
+        requestedData: { summary: changeReason.trim() },
+        reason: changeReason.trim(),
+      }),
+    onSuccess: () => {
+      setChangeReason('');
+      setShowChangeForm(false);
+      setFeedback({ ok: true, text: 'Change request submitted to Administrator for review.' });
+      qc.invalidateQueries({ queryKey: ['my-change-requests'] });
+    },
+    onError: (err) => setFeedback({ ok: false, text: extractApiError(err, t('common.errorGeneric')) }),
+  });
 
   useEffect(() => {
     if (!profile) return;
@@ -289,6 +316,104 @@ export const ProfileScreen: React.FC = () => {
           loading={updateMutation.isPending}
         />
       </AppCard>
+
+      {/* Formal Grade / Subject Change Request (Student & Teacher only — never mutates directly) */}
+      {isStudent || isTeacher ? (
+        <AppCard glass>
+          <Text style={[typography.h3, { color: palette.textPrimary }]}>
+            Request Grade / Subject Change
+          </Text>
+          <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 4, marginBottom: spacing.sm }]}>
+            Academic assignments require Administrator approval. Submit a request below.
+          </Text>
+          {showChangeForm ? (
+            <>
+              <View style={[styles.rowGap, { marginBottom: spacing.sm, flexWrap: 'wrap' }]}>
+                {(
+                  [
+                    { key: 'SUBJECT_CHANGE', label: 'Subjects' },
+                    { key: 'GRADE_CHANGE', label: 'Grade' },
+                    ...(isTeacher ? [{ key: 'CLASS_ASSIGNMENT_CHANGE' as const, label: 'Classes' }] : []),
+                  ] as Array<{ key: 'GRADE_CHANGE' | 'SUBJECT_CHANGE' | 'CLASS_ASSIGNMENT_CHANGE'; label: string }>
+                ).map((opt) => (
+                  <AppButton
+                    key={opt.key}
+                    title={opt.label}
+                    variant={changeType === opt.key ? 'primary' : 'outline'}
+                    onPress={() => setChangeType(opt.key)}
+                    style={{ flex: 1 }}
+                  />
+                ))}
+              </View>
+              <AppInput
+                label="Requested Change & Reason"
+                value={changeReason}
+                onChangeText={setChangeReason}
+                multiline
+                placeholder="Describe the grade, class, or subjects you want added/updated..."
+              />
+              <View style={styles.rowGap}>
+                <AppButton
+                  title="Cancel"
+                  variant="outline"
+                  onPress={() => setShowChangeForm(false)}
+                  style={{ flex: 1 }}
+                />
+                <AppButton
+                  title="Submit Request"
+                  onPress={() => {
+                    if (changeReason.trim().length < 5) {
+                      setFeedback({ ok: false, text: 'Please describe your requested change (5+ characters).' });
+                      return;
+                    }
+                    submitChangeMutation.mutate();
+                  }}
+                  loading={submitChangeMutation.isPending}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </>
+          ) : (
+            <AppButton
+              title="New Change Request"
+              variant="outline"
+              onPress={() => setShowChangeForm(true)}
+            />
+          )}
+
+          {Array.isArray(myChangeRequests) && myChangeRequests.length > 0 ? (
+            <View style={{ marginTop: spacing.md, gap: 6 }}>
+              <Text style={[typography.caption, { color: palette.textSecondary, fontWeight: '700' }]}>
+                Recent Requests
+              </Text>
+              {myChangeRequests.slice(0, 5).map((r: any) => (
+                <View
+                  key={r.id}
+                  style={{
+                    borderTopWidth: 1,
+                    borderColor: palette.border,
+                    paddingTop: 6,
+                    gap: 2,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={[typography.caption, { color: palette.textPrimary, fontWeight: '700' }]}>
+                      {String(r.requestType || '').replace(/_/g, ' ')}
+                    </Text>
+                    <AppBadge label={r.status} inverted={r.status === 'PENDING'} />
+                  </View>
+                  <Text style={[typography.caption, { color: palette.textSecondary }]}>{r.reason}</Text>
+                  {r.reviewComment ? (
+                    <Text style={[typography.caption, { color: palette.accent }]}>
+                      Admin: {r.reviewComment}
+                    </Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </AppCard>
+      ) : null}
 
       {/* Square Crop Image Preview Modal */}
       <Modal visible={Boolean(previewAvatar)} transparent animationType="fade" onRequestClose={() => setPreviewAvatar(null)}>

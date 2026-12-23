@@ -26,9 +26,11 @@ import {
   b2ListUploadedParts,
   b2PresignPutUrl,
   b2PresignUploadPart,
+  getB2Config,
   isB2DriverEnabled,
 } from './b2Client';
 import {
+  getR2Config,
   isR2DriverEnabled,
   presignR2Url,
   r2AbortMultipartUpload,
@@ -219,6 +221,14 @@ router.post(
       const driver = getActiveStorageDriverName();
       const useB2 = driver === 'b2';
       const useR2 = driver === 'r2' || driver === 's3';
+
+      // Validate cloud storage config & endpoint URL BEFORE creating any DB session row
+      if (useB2) {
+        getB2Config();
+      } else if (useR2) {
+        getR2Config();
+      }
+
       const activeBucket = useB2 ? env.B2_BUCKET_NAME : useR2 ? env.R2_BUCKET_NAME : 'local';
 
       if (!useMultipart) {

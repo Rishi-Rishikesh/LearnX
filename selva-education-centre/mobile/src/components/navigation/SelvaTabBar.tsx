@@ -117,7 +117,7 @@ const TabItem: React.FC<{
       <View>
         <NavIcon name={iconName} color={contentColor} size={22} strokeWidth={focused ? 2.2 : 1.9} />
         {badgeCount && badgeCount > 0 ? (
-          <View style={[styles.badgeDot, { backgroundColor: '#DC2626', borderColor: palette.surfaceElevated }]}>
+          <View style={[styles.badgeDot, { backgroundColor: palette.accent, borderColor: palette.surfaceElevated }]}>
             <Text style={styles.badgeText}>{badgeCount > 9 ? '9+' : badgeCount}</Text>
           </View>
         ) : null}

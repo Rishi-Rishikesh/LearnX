@@ -441,4 +441,59 @@ describe('Phase 2 — Cloudflare R2 Multipart Uploads, Attach & Signed Downloads
       .set('Authorization', `Bearer ${studentAToken}`);
     expect(denyDownload.status).toBe(403);
   });
+
+  it('normalizes scheme-less R2_ENDPOINT during PDF upload-init and returns 503 (never 500 or orphaned session) on malformed endpoint', async () => {
+    mockTeacher();
+    (prisma.teacherAssignment.findUnique as jest.Mock).mockResolvedValue({
+      teacherId: 'tch-1',
+      gradeId: 'grade-10',
+      subjectId: 'sub-math',
+    });
+
+    // 1) Scheme-less endpoint auto-normalizes to https:// and succeeds with valid presigned URL
+    (env as Record<string, unknown>).R2_ENDPOINT = 'test-account.r2.cloudflarestorage.com';
+    (prisma.multipartUploadSession.create as jest.Mock).mockImplementation(async ({ data }) => ({
+      id: 'sess-pdf-ok',
+      ...data,
+    }));
+
+    const okInit = await request(app)
+      .post('/api/v1/files/upload-init')
+      .set('Authorization', `Bearer ${teacherToken}`)
+      .send({
+        scope: StorageScope.MATERIAL,
+        originalName: 'Unit06.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2 * 1024 * 1024,
+        gradeId: 'grade-10',
+        subjectId: 'sub-math',
+      });
+
+    expect(okInit.status).toBe(201);
+    expect(okInit.body.data.mode).toBe('SINGLE');
+    expect(() => new URL(okInit.body.data.uploadUrl)).not.toThrow();
+    expect(okInit.body.data.uploadUrl).toMatch(/^https:\/\/test-account\.r2\.cloudflarestorage\.com\//);
+    expect(okInit.body.data.uploadUrl).not.toContain('SUPER_SECRET_R2_KEY_DO_NOT_LEAK');
+
+    // 2) Malformed/placeholder endpoint returns 503 STORAGE_CONFIG_INVALID and does NOT create orphaned DB session
+    (prisma.multipartUploadSession.create as jest.Mock).mockClear();
+    (env as Record<string, unknown>).R2_ENDPOINT = 'https://<your-account-id>.r2.cloudflarestorage.com';
+
+    const badInit = await request(app)
+      .post('/api/v1/files/upload-init')
+      .set('Authorization', `Bearer ${teacherToken}`)
+      .send({
+        scope: StorageScope.MATERIAL,
+        originalName: 'Unit06.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2 * 1024 * 1024,
+        gradeId: 'grade-10',
+        subjectId: 'sub-math',
+      });
+
+    expect(badInit.status).toBe(503);
+    expect(badInit.body.error.code).toBe('STORAGE_CONFIG_INVALID');
+    expect(badInit.body.error.message).not.toContain('SUPER_SECRET_R2_KEY_DO_NOT_LEAK');
+    expect(prisma.multipartUploadSession.create).not.toHaveBeenCalled();
+  });
 });

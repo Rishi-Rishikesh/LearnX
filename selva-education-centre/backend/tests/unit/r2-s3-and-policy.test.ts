@@ -47,6 +47,34 @@ describe('Cloudflare R2 SigV4 Client & File Policy (Phase 2)', () => {
     expect(normalizeR2Endpoint('https://acct.r2.cloudflarestorage.com///', 'selva-edu-bucket')).toBe(
       'https://acct.r2.cloudflarestorage.com',
     );
+    expect(normalizeR2Endpoint('acct.r2.cloudflarestorage.com', 'selva-edu-bucket')).toBe(
+      'https://acct.r2.cloudflarestorage.com',
+    );
+    expect(normalizeR2Endpoint('"https://acct.r2.cloudflarestorage.com/"', 'selva-edu-bucket')).toBe(
+      'https://acct.r2.cloudflarestorage.com',
+    );
+    expect(normalizeR2Endpoint("'acct.r2.cloudflarestorage.com/selva-edu-bucket'", 'selva-edu-bucket')).toBe(
+      'https://acct.r2.cloudflarestorage.com',
+    );
+  });
+
+  it('throws 503 STORAGE_CONFIG_INVALID instead of TypeError: Invalid URL on malformed endpoint and never leaks secret', () => {
+    for (const badEndpoint of ['https://<account-id>.r2.cloudflarestorage.com', 'not a valid url', 'ftp://invalid.example', 's3://bucket']) {
+      let caught: any = null;
+      try {
+        presignR2Url({
+          method: 'PUT',
+          storageKey: 'material/grade-10/test.pdf',
+          config: { ...testR2Config, endpoint: badEndpoint },
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).not.toBeNull();
+      expect(caught.statusCode).toBe(503);
+      expect(caught.code).toBe('STORAGE_CONFIG_INVALID');
+      expect(caught.message).not.toContain(testR2Config.secretAccessKey);
+    }
   });
 
   it('generates deterministic AWS SigV4 presigned URLs without exposing secret key', () => {
