@@ -4,8 +4,10 @@ import {
   AnswerReviewPolicy,
   ApprovalPolicyMode,
   AssessmentCategory,
+  AssessmentCoverageType,
   AssessmentEntityType,
   AssessmentStatus,
+  AssessmentVisibilityScope,
   AttemptStatus,
   Difficulty,
   ExamType,
@@ -50,6 +52,7 @@ import {
   streamExamAnalyticsPdf,
   type AttemptOrdering,
 } from './examAnalytics.service';
+import { validateCoverageTargets } from '../lessons/lessonCoverage.service';
 
 const router = Router();
 router.use(authenticate);
@@ -120,6 +123,7 @@ const createQuestionSchema = z.object({
   sampleAnswerTa: z.string().optional(),
   marks: z.number().positive().optional(),
   difficulty: z.nativeEnum(Difficulty).default(Difficulty.MEDIUM),
+  lessonIds: z.array(z.string().min(1)).optional(),
 });
 
 const createExamSchema = z.object({
@@ -136,6 +140,11 @@ const createExamSchema = z.object({
   instructions: z.string().max(5000).optional(),
   examType: z.nativeEnum(ExamType).default(ExamType.UNIT_EXAM),
   category: z.nativeEnum(AssessmentCategory).optional(),
+  coverageType: z.nativeEnum(AssessmentCoverageType).default(AssessmentCoverageType.SUBJECT_WIDE),
+  visibilityScope: z.nativeEnum(AssessmentVisibilityScope).default(AssessmentVisibilityScope.BOTH),
+  lessonIds: z.array(z.string().min(1)).optional(),
+  chapterIds: z.array(z.string().min(1)).optional(),
+  unitIds: z.array(z.string().min(1)).optional(),
   customCategory: z.string().max(60).optional().nullable(),
   policyCategoryKey: z.string().max(60).optional().nullable(),
   defaultMarkPerQuestion: z.number().positive().max(1000).optional().nullable(),
@@ -339,6 +348,16 @@ router.post(
           sampleAnswerTa: data.sampleAnswerTa ?? null,
           marks: effectiveMarks,
           difficulty: data.difficulty,
+          ...(data.lessonIds?.length
+            ? {
+                lessonLinks: {
+                  create: [...new Set(data.lessonIds)].map((lessonId) => ({
+                    lessonId,
+                    topicId: data.topicId ?? null,
+                  })),
+                },
+              }
+            : {}),
         },
       });
       sendSuccess(res, created, 201);
@@ -480,7 +499,13 @@ router.get('/quizzes', async (req: Request, res: Response, next: NextFunction) =
         ...(subjectId ? { subjectId } : {}),
         ...(moduleId ? { moduleId } : {}),
         ...studentSubjectFilter,
-        ...(req.user!.role === UserRole.STUDENT ? { isPublished: true, approvalStatus: AssessmentStatus.PUBLISHED } : {}),
+        ...(req.user!.role === UserRole.STUDENT
+          ? {
+              isPublished: true,
+              approvalStatus: AssessmentStatus.PUBLISHED,
+              visibilityScope: { not: AssessmentVisibilityScope.LESSON_ONLY },
+            }
+          : {}),
         ...(req.user!.role === UserRole.TEACHER ? { createdByTeacherId: req.user!.teacherId } : {}),
       },
       orderBy: { startTime: 'desc' },
@@ -541,7 +566,13 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         ...(gradeId ? { gradeId } : {}),
         ...(subjectId ? { subjectId } : {}),
         ...studentSubjectFilter,
-        ...(req.user!.role === UserRole.STUDENT ? { isPublished: true, approvalStatus: AssessmentStatus.PUBLISHED } : {}),
+        ...(req.user!.role === UserRole.STUDENT
+          ? {
+              isPublished: true,
+              approvalStatus: AssessmentStatus.PUBLISHED,
+              visibilityScope: { not: AssessmentVisibilityScope.LESSON_ONLY },
+            }
+          : {}),
         ...(req.user!.role === UserRole.TEACHER ? { createdByTeacherId: req.user!.teacherId } : {}),
       },
       orderBy: { startTime: 'desc' },
@@ -688,6 +719,20 @@ router.post(
             ? AssessmentCategory.MODEL_PAPER
             : AssessmentCategory.EXAMINATION);
 
+      const hasCoverageInput =
+        data.coverageType !== AssessmentCoverageType.SUBJECT_WIDE ||
+        Boolean(data.lessonIds?.length || data.chapterIds?.length || data.unitIds?.length);
+      const validatedCoverage = hasCoverageInput
+        ? await validateCoverageTargets({
+            gradeId: data.gradeId,
+            subjectId: data.subjectId,
+            coverageType: data.coverageType,
+            lessonIds: data.lessonIds,
+            chapterIds: data.chapterIds,
+            unitIds: data.unitIds,
+          })
+        : { lessonIds: [], chapterIds: [], unitIds: [] };
+
       const exam = await prisma.examination.create({
         data: {
           gradeId: data.gradeId,
@@ -701,6 +746,8 @@ router.post(
           instructions: data.instructions ?? null,
           examType: data.examType,
           category: inferredCategory,
+          coverageType: data.coverageType,
+          visibilityScope: data.visibilityScope,
           customCategory: data.customCategory ?? null,
           defaultMarkPerQuestion: data.defaultMarkPerQuestion ?? null,
           resultReleaseMode: data.resultReleaseMode,
@@ -723,6 +770,15 @@ router.post(
           answerReviewPolicy: data.answerReviewPolicy,
           resultsPublished: data.resultsPublished,
           resultsPublishedAt: data.resultsPublished ? new Date() : null,
+          ...(validatedCoverage.lessonIds.length > 0
+            ? { lessonLinks: { create: validatedCoverage.lessonIds.map((lessonId) => ({ lessonId })) } }
+            : {}),
+          ...(validatedCoverage.chapterIds.length > 0
+            ? { chapterLinks: { create: validatedCoverage.chapterIds.map((chapterId) => ({ chapterId })) } }
+            : {}),
+          ...(validatedCoverage.unitIds.length > 0
+            ? { unitLinks: { create: validatedCoverage.unitIds.map((unitId) => ({ unitId })) } }
+            : {}),
           examQuestions: {
             create: data.questionIds.map((questionId, idx) => ({
               questionId,

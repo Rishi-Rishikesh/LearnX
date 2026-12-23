@@ -1,9 +1,12 @@
+import fs from 'fs';
 import { Router, Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import {
   ApprovalStatus,
   ContentLanguage,
   MaterialCategory,
   MaterialFileType,
+  MaterialResourceFormat,
   NotificationType,
   StorageScope,
   UserRole,
@@ -25,33 +28,103 @@ import {
 } from '../../middleware/authorize';
 import { validateBody } from '../../middleware/validate';
 import { cleanupTempFile, diskTempUpload } from '../../middleware/upload';
-import { notifyAdmins, notifySubjectStudents, notifyUsers } from '../notifications/notifications.service';
+import { notifyAdmins, notifyUsers } from '../notifications/notifications.service';
+import { notifyMaterialPublishedOnce } from './materialNotification.service';
 import { recordAuditLog } from '../audit/audit.service';
 import { getMaterialFileTypeForExtension } from '../storage/filePolicy';
+import { b2PresignDownloadUrl, isB2DriverEnabled } from '../storage/b2Client';
 import { isR2DriverEnabled, r2PresignDownloadUrl } from '../storage/r2S3Client';
 import { deleteStoredObject, getAuthorizedDownloadUrl, storeUploadedFile } from '../storage/storage.service';
+import { uploadAcademicImageToCloudinary } from '../profile/cloudinary.service';
 
 const router = Router();
 router.use(authenticate);
 
-const createMaterialSchema = z.object({
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const MATERIAL_NOTIFY_INCLUDE = {
+  files: true,
+  grade: { select: { nameEn: true, nameTa: true } },
+  subject: { select: { nameEn: true, nameTa: true } },
+  unit: { select: { titleEn: true, titleTa: true } },
+  module: { select: { titleEn: true, titleTa: true } },
+  topic: { select: { titleEn: true, titleTa: true } },
+} as const;
+
+const httpsVideoUrlSchema = z
+  .string()
+  .trim()
+  .url('Video URL must be a valid URL')
+  .refine((val) => {
+    try {
+      return new URL(val).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Video URL must use https://');
+
+const materialBaseObjectSchema = z.object({
   gradeId: z.string().min(1),
   subjectId: z.string().min(1),
   moduleId: z.string().optional().nullable(),
   topicId: z.string().optional().nullable(),
-  titleEn: z.string().trim().min(2).max(200),
-  titleTa: z.string().trim().min(2).max(260),
-  descriptionEn: z.string().optional(),
-  descriptionTa: z.string().optional(),
-  bodyEn: z.string().optional(),
-  bodyTa: z.string().optional(),
+  unitId: z.string().optional().nullable(),
+  chapterId: z.string().optional().nullable(),
+  lessonId: z.string().optional().nullable(),
+  title: z.string().trim().min(2).max(200).optional(),
+  titleEn: z.string().trim().min(2).max(200).optional(),
+  titleTa: z.string().trim().min(2).max(260).optional(),
+  description: z.string().optional().nullable(),
+  descriptionEn: z.string().optional().nullable(),
+  descriptionTa: z.string().optional().nullable(),
+  body: z.string().optional().nullable(),
+  bodyEn: z.string().optional().nullable(),
+  bodyTa: z.string().optional().nullable(),
   category: z.nativeEnum(MaterialCategory),
+  customCategoryName: z.string().trim().max(100).optional().nullable(),
+  resourceFormat: z.nativeEnum(MaterialResourceFormat).optional().nullable(),
+  marks: z.number().positive().max(1000).optional().nullable(),
   language: z.nativeEnum(ContentLanguage).default(ContentLanguage.BOTH),
   isPublished: z.boolean().default(true),
-  videoUrl: z.string().url().optional(),
+  videoUrl: httpsVideoUrlSchema.optional().nullable(),
   videoTitleEn: z.string().max(180).optional(),
   videoTitleTa: z.string().max(220).optional(),
   submitForApproval: z.boolean().default(true),
+});
+
+const createMaterialSchema = materialBaseObjectSchema.superRefine((data, ctx) => {
+  if (!data.title && !data.titleEn && !data.titleTa) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['title'],
+      message: 'Material title is required',
+    });
+  }
+  if (data.category === MaterialCategory.OTHER) {
+    if (!data.customCategoryName || data.customCategoryName.trim().length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customCategoryName'],
+        message: 'Specify Material Type is required when category is OTHER',
+      });
+    }
+  }
+  if (data.resourceFormat === MaterialResourceFormat.VIDEO && !data.videoUrl) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['videoUrl'],
+      message: 'A valid https:// videoUrl is required when resourceFormat is VIDEO',
+    });
+  }
+});
+
+const updateMaterialSchema = materialBaseObjectSchema.partial();
+
+const recordViewSchema = z.object({
+  markCompleted: z.boolean().optional(),
 });
 
 const approvalDecisionSchema = z.object({
@@ -64,6 +137,9 @@ async function validateMaterialHierarchy(
   subjectId: string,
   moduleId?: string | null,
   topicId?: string | null,
+  unitId?: string | null,
+  chapterId?: string | null,
+  lessonId?: string | null,
 ): Promise<void> {
   await assertGradeHasSubject(gradeId, subjectId);
 
@@ -81,6 +157,61 @@ async function validateMaterialHierarchy(
     }
     if (moduleId && topic.moduleId && topic.moduleId !== moduleId) {
       throw new AppError(400, 'VALIDATION_ERROR', 'topicId does not belong to the specified moduleId');
+    }
+  }
+
+  if (unitId && typeof prisma.syllabusUnit?.findUnique === 'function') {
+    const unit = await prisma.syllabusUnit.findUnique({
+      where: { id: unitId },
+      include: { syllabus: { select: { gradeId: true, subjectId: true, isActive: true } } },
+    });
+    if (
+      !unit ||
+      !unit.isActive ||
+      unit.archivedAt ||
+      !unit.syllabus?.isActive ||
+      unit.syllabus.gradeId !== gradeId ||
+      unit.syllabus.subjectId !== subjectId
+    ) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'unitId must belong to the same grade and subject');
+    }
+  }
+
+  if (chapterId && typeof prisma.syllabusChapter?.findUnique === 'function') {
+    const chapter = await prisma.syllabusChapter.findUnique({
+      where: { id: chapterId },
+      include: {
+        unit: {
+          include: { syllabus: { select: { gradeId: true, subjectId: true, isActive: true } } },
+        },
+      },
+    });
+    if (
+      !chapter ||
+      !chapter.isActive ||
+      chapter.archivedAt ||
+      !chapter.unit?.isActive ||
+      !chapter.unit.syllabus?.isActive ||
+      chapter.unit.syllabus.gradeId !== gradeId ||
+      chapter.unit.syllabus.subjectId !== subjectId
+    ) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'chapterId must belong to the same grade and subject');
+    }
+    if (unitId && chapter.unitId !== unitId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'chapterId does not belong to the specified unitId');
+    }
+  }
+
+  if (lessonId && typeof prisma.lesson?.findUnique === 'function') {
+    const lesson = await prisma.lesson.findUnique({ where: { id: lessonId } });
+    if (!lesson || lesson.archivedAt || lesson.gradeId !== gradeId || lesson.subjectId !== subjectId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'lessonId must belong to the same grade and subject');
+    }
+    if (unitId && lesson.unitId !== unitId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'lessonId does not belong to the specified unitId');
+    }
+    if (chapterId && lesson.chapterId !== chapterId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'lessonId does not belong to the specified chapterId');
     }
   }
 }
@@ -255,34 +386,69 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
     const moduleId = typeof req.query.moduleId === 'string' ? req.query.moduleId : undefined;
     const topicId = typeof req.query.topicId === 'string' ? req.query.topicId : undefined;
+    const unitId = typeof req.query.unitId === 'string' ? req.query.unitId : undefined;
+    const chapterId = typeof req.query.chapterId === 'string' ? req.query.chapterId : undefined;
+    const lessonId = typeof req.query.lessonId === 'string' ? req.query.lessonId : undefined;
+    const publisherId = typeof req.query.publisherId === 'string' ? req.query.publisherId : undefined;
+    const fromDateRaw = typeof req.query.fromDate === 'string' ? req.query.fromDate.trim() : undefined;
+    const toDateRaw = typeof req.query.toDate === 'string' ? req.query.toDate.trim() : undefined;
+    const includeArchived =
+      req.query.includeArchived === 'true' && req.user!.role !== UserRole.STUDENT;
     const category = typeof req.query.category === 'string' ? (req.query.category as MaterialCategory) : undefined;
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
     const gradeIdQuery = typeof req.query.gradeId === 'string' ? req.query.gradeId : undefined;
     const statusQuery = typeof req.query.approvalStatus === 'string' ? (req.query.approvalStatus as ApprovalStatus) : undefined;
     const mineOnly = req.query.mine === 'true';
 
+    const createdAtFilter: { gte?: Date; lte?: Date } = {};
+    if (fromDateRaw) {
+      const parsedFrom = new Date(fromDateRaw);
+      if (Number.isNaN(parsedFrom.getTime())) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid fromDate query parameter');
+      }
+      createdAtFilter.gte = parsedFrom;
+    }
+    if (toDateRaw) {
+      const parsedTo = new Date(toDateRaw);
+      if (Number.isNaN(parsedTo.getTime())) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid toDate query parameter');
+      }
+      createdAtFilter.lte = parsedTo;
+    }
+
+    const andConditions: Array<Record<string, unknown>> = [];
+    if (publisherId) {
+      andConditions.push({
+        OR: [{ publishedByUserId: publisherId }, { createdByUserId: publisherId }],
+      });
+    }
+    if (q) {
+      andConditions.push({
+        OR: [
+          { titleEn: { contains: q } },
+          { titleTa: { contains: q } },
+          { descriptionEn: { contains: q } },
+          { descriptionTa: { contains: q } },
+          { subject: { nameEn: { contains: q } } },
+          { subject: { nameTa: { contains: q } } },
+          { module: { titleEn: { contains: q } } },
+          { module: { titleTa: { contains: q } } },
+          { topic: { titleEn: { contains: q } } },
+          { topic: { titleTa: { contains: q } } },
+        ],
+      });
+    }
+
     const where: Record<string, unknown> = {
-      isActive: true,
+      ...(includeArchived ? {} : { isActive: true }),
       ...(subjectId ? { subjectId } : {}),
       ...(moduleId ? { moduleId } : {}),
       ...(topicId ? { topicId } : {}),
+      ...(unitId ? { unitId } : {}),
+      ...(chapterId ? { chapterId } : {}),
+      ...(lessonId ? { lessonId } : {}),
       ...(category ? { category } : {}),
-      ...(q
-        ? {
-            OR: [
-              { titleEn: { contains: q } },
-              { titleTa: { contains: q } },
-              { descriptionEn: { contains: q } },
-              { descriptionTa: { contains: q } },
-              { subject: { nameEn: { contains: q } } },
-              { subject: { nameTa: { contains: q } } },
-              { module: { titleEn: { contains: q } } },
-              { module: { titleTa: { contains: q } } },
-              { topic: { titleEn: { contains: q } } },
-              { topic: { titleTa: { contains: q } } },
-            ],
-          }
-        : {}),
+      ...(Object.keys(createdAtFilter).length > 0 ? { createdAt: createdAtFilter } : {}),
     };
 
     if (req.user!.role === UserRole.STUDENT) {
@@ -313,15 +479,17 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         if (scopedPairs.length === 0) {
           throw new AppError(403, 'FORBIDDEN', 'You are not assigned to the requested grade and subject');
         }
-        where.AND = [
-          {
-            OR: scopedPairs.map((p) => ({ gradeId: p.gradeId, subjectId: p.subjectId })),
-          },
-        ];
+        andConditions.push({
+          OR: scopedPairs.map((p) => ({ gradeId: p.gradeId, subjectId: p.subjectId })),
+        });
       }
     } else {
       if (gradeIdQuery) where.gradeId = gradeIdQuery;
       if (statusQuery) where.approvalStatus = statusQuery;
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     const [items, total] = await Promise.all([
@@ -335,8 +503,18 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
           subject: { select: { id: true, code: true, nameEn: true, nameTa: true } },
           module: { select: { id: true, titleEn: true, titleTa: true } },
           topic: { select: { id: true, titleEn: true, titleTa: true } },
+          unit: { select: { id: true, titleEn: true, titleTa: true } },
+          chapter: { select: { id: true, titleEn: true, titleTa: true } },
+          lesson: { select: { id: true, titleEn: true, titleTa: true } },
+          createdBy: { select: { id: true, fullName: true, role: true } },
           files: true,
           bookmarks: req.user!.studentId ? { where: { studentId: req.user!.studentId }, select: { id: true } } : false,
+          views: req.user!.studentId
+            ? {
+                where: { studentId: req.user!.studentId },
+                select: { id: true, viewCount: true, lastViewedAt: true, completedAt: true },
+              }
+            : false,
         },
       }),
       prisma.learningMaterial.count({ where }),
@@ -358,9 +536,18 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
         subject: true,
         module: true,
         topic: true,
+        unit: true,
+        chapter: true,
+        lesson: true,
         files: true,
         createdBy: { select: { id: true, fullName: true } },
         bookmarks: req.user!.studentId ? { where: { studentId: req.user!.studentId }, select: { id: true } } : false,
+        views: req.user!.studentId
+          ? {
+              where: { studentId: req.user!.studentId },
+              select: { id: true, viewCount: true, lastViewedAt: true, completedAt: true },
+            }
+          : false,
       },
     });
 
@@ -392,7 +579,26 @@ router.post(
     try {
       const data = req.body as z.infer<typeof createMaterialSchema>;
       await assertTeacherAssigned(req.user!, data.gradeId, data.subjectId);
-      await validateMaterialHierarchy(data.gradeId, data.subjectId, data.moduleId, data.topicId);
+      await validateMaterialHierarchy(
+        data.gradeId,
+        data.subjectId,
+        data.moduleId,
+        data.topicId,
+        data.unitId,
+        data.chapterId,
+        data.lessonId,
+      );
+
+      const resolvedTitleEn = (data.titleEn || data.title || data.titleTa)!.trim();
+      const resolvedTitleTa = (data.titleTa || data.title || data.titleEn)!.trim();
+      const resolvedDescriptionEn =
+        data.descriptionEn !== undefined ? data.descriptionEn : data.description;
+      const resolvedDescriptionTa =
+        data.descriptionTa !== undefined ? data.descriptionTa : data.description;
+      const resolvedBodyEn = data.bodyEn !== undefined ? data.bodyEn : data.body;
+      const resolvedBodyTa = data.bodyTa !== undefined ? data.bodyTa : data.body;
+      const resolvedCustomCategory =
+        data.category === MaterialCategory.OTHER ? data.customCategoryName?.trim() ?? null : null;
 
       const settings = await prisma.institutionSetting.findUnique({ where: { id: 'singleton' } });
       const needsApproval = req.user!.role === UserRole.TEACHER && (settings?.requireContentApproval ?? true);
@@ -409,34 +615,45 @@ router.post(
           subjectId: data.subjectId,
           moduleId: data.moduleId ?? null,
           topicId: data.topicId ?? null,
+          unitId: data.unitId ?? null,
+          chapterId: data.chapterId ?? null,
+          lessonId: data.lessonId ?? null,
           createdByUserId: req.user!.id,
-          titleEn: data.titleEn,
-          titleTa: data.titleTa,
-          descriptionEn: data.descriptionEn,
-          descriptionTa: data.descriptionTa,
-          bodyEn: data.bodyEn,
-          bodyTa: data.bodyTa,
+          titleEn: resolvedTitleEn,
+          titleTa: resolvedTitleTa,
+          descriptionEn: resolvedDescriptionEn ?? null,
+          descriptionTa: resolvedDescriptionTa ?? null,
+          bodyEn: resolvedBodyEn ?? null,
+          bodyTa: resolvedBodyTa ?? null,
           category: data.category,
+          customCategoryName: resolvedCustomCategory,
+          resourceFormat: data.resourceFormat ?? null,
+          marks: data.marks ?? null,
           language: data.language,
           isPublished: data.isPublished,
           approvalStatus,
           ...(approvalStatus === ApprovalStatus.APPROVED
-            ? { approvedByUserId: req.user!.id, approvedAt: new Date(), publishedAt: new Date() }
+            ? {
+                approvedByUserId: req.user!.id,
+                approvedAt: new Date(),
+                publishedAt: new Date(),
+                publishedByUserId: req.user!.id,
+              }
             : {}),
           ...(data.videoUrl
             ? {
                 files: {
                   create: {
                     fileType: MaterialFileType.VIDEO_LINK,
-                    titleEn: data.videoTitleEn || data.titleEn,
-                    titleTa: data.videoTitleTa || data.titleTa,
+                    titleEn: data.videoTitleEn || resolvedTitleEn,
+                    titleTa: data.videoTitleTa || resolvedTitleTa,
                     externalUrl: data.videoUrl,
                   },
                 },
               }
             : {}),
         },
-        include: { files: true },
+        include: MATERIAL_NOTIFY_INCLUDE,
       });
 
       if (approvalStatus === ApprovalStatus.PENDING) {
@@ -450,15 +667,7 @@ router.post(
           referenceId: created.id,
         });
       } else if (approvalStatus === ApprovalStatus.APPROVED && created.isPublished) {
-        await notifySubjectStudents(created.gradeId, created.subjectId, {
-          type: NotificationType.MATERIAL,
-          titleEn: 'New Learning Material Available',
-          titleTa: 'புதிய கற்றல் உள்ளடக்கம் வெளியிடப்பட்டது',
-          bodyEn: created.titleEn,
-          bodyTa: created.titleTa,
-          referenceType: 'LearningMaterial',
-          referenceId: created.id,
-        });
+        await notifyMaterialPublishedOnce(created, req.user!.fullName);
       }
 
       sendSuccess(res, created, 201);
@@ -471,39 +680,90 @@ router.post(
 router.patch(
   '/:id',
   authorizeRoles(UserRole.ADMIN, UserRole.TEACHER),
-  validateBody(createMaterialSchema.partial()),
+  validateBody(updateMaterialSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const existing = await prisma.learningMaterial.findUnique({ where: { id } });
+      const existing = await prisma.learningMaterial.findUnique({
+        where: { id },
+        include: {
+          grade: { select: { nameEn: true, nameTa: true } },
+          subject: { select: { nameEn: true, nameTa: true } },
+          unit: { select: { titleEn: true, titleTa: true } },
+          module: { select: { titleEn: true, titleTa: true } },
+          topic: { select: { titleEn: true, titleTa: true } },
+        },
+      });
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Material not found');
 
       if (req.user!.role === UserRole.TEACHER && existing.createdByUserId !== req.user!.id) {
         throw new AppError(403, 'FORBIDDEN', 'Teachers can only edit their own materials');
       }
 
-      const body = req.body as Partial<z.infer<typeof createMaterialSchema>>;
-      if (body.moduleId !== undefined || body.topicId !== undefined) {
+      const body = req.body as Partial<z.infer<typeof materialBaseObjectSchema>>;
+      const nextCategory = body.category ?? existing.category;
+      const nextCustomCategory =
+        body.customCategoryName !== undefined ? body.customCategoryName : existing.customCategoryName;
+      if (
+        nextCategory === MaterialCategory.OTHER &&
+        (!nextCustomCategory || nextCustomCategory.trim().length < 2)
+      ) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'Specify Material Type is required when category is OTHER',
+        );
+      }
+
+      if (
+        body.moduleId !== undefined ||
+        body.topicId !== undefined ||
+        body.unitId !== undefined ||
+        body.chapterId !== undefined ||
+        body.lessonId !== undefined
+      ) {
         await validateMaterialHierarchy(
           existing.gradeId,
           existing.subjectId,
           body.moduleId !== undefined ? body.moduleId : existing.moduleId,
           body.topicId !== undefined ? body.topicId : existing.topicId,
+          body.unitId !== undefined ? body.unitId : existing.unitId,
+          body.chapterId !== undefined ? body.chapterId : existing.chapterId,
+          body.lessonId !== undefined ? body.lessonId : existing.lessonId,
         );
       }
+
+      const nextTitleEn = body.titleEn !== undefined ? body.titleEn : body.title;
+      const nextTitleTa = body.titleTa !== undefined ? body.titleTa : body.title;
+      const nextDescEn = body.descriptionEn !== undefined ? body.descriptionEn : body.description;
+      const nextDescTa = body.descriptionTa !== undefined ? body.descriptionTa : body.description;
+      const nextBodyEn = body.bodyEn !== undefined ? body.bodyEn : body.body;
+      const nextBodyTa = body.bodyTa !== undefined ? body.bodyTa : body.body;
+
       const updated = await prisma.learningMaterial.update({
         where: { id },
         data: {
-          ...(body.titleEn !== undefined ? { titleEn: body.titleEn } : {}),
-          ...(body.titleTa !== undefined ? { titleTa: body.titleTa } : {}),
-          ...(body.descriptionEn !== undefined ? { descriptionEn: body.descriptionEn } : {}),
-          ...(body.descriptionTa !== undefined ? { descriptionTa: body.descriptionTa } : {}),
-          ...(body.bodyEn !== undefined ? { bodyEn: body.bodyEn } : {}),
-          ...(body.bodyTa !== undefined ? { bodyTa: body.bodyTa } : {}),
+          ...(nextTitleEn !== undefined ? { titleEn: nextTitleEn } : {}),
+          ...(nextTitleTa !== undefined ? { titleTa: nextTitleTa } : {}),
+          ...(nextDescEn !== undefined ? { descriptionEn: nextDescEn } : {}),
+          ...(nextDescTa !== undefined ? { descriptionTa: nextDescTa } : {}),
+          ...(nextBodyEn !== undefined ? { bodyEn: nextBodyEn } : {}),
+          ...(nextBodyTa !== undefined ? { bodyTa: nextBodyTa } : {}),
           ...(body.category !== undefined ? { category: body.category } : {}),
+          ...(body.category !== undefined || body.customCategoryName !== undefined
+            ? {
+                customCategoryName:
+                  nextCategory === MaterialCategory.OTHER ? nextCustomCategory?.trim() ?? null : null,
+              }
+            : {}),
+          ...(body.resourceFormat !== undefined ? { resourceFormat: body.resourceFormat } : {}),
+          ...(body.marks !== undefined ? { marks: body.marks } : {}),
           ...(body.language !== undefined ? { language: body.language } : {}),
           ...(body.moduleId !== undefined ? { moduleId: body.moduleId } : {}),
           ...(body.topicId !== undefined ? { topicId: body.topicId } : {}),
+          ...(body.unitId !== undefined ? { unitId: body.unitId } : {}),
+          ...(body.chapterId !== undefined ? { chapterId: body.chapterId } : {}),
+          ...(body.lessonId !== undefined ? { lessonId: body.lessonId } : {}),
           ...(body.isPublished !== undefined ? { isPublished: body.isPublished } : {}),
         },
         include: { files: true },
@@ -524,7 +784,16 @@ router.patch(
     try {
       const id = String(req.params.id);
       const { isPublished } = req.body as z.infer<typeof publishMaterialSchema>;
-      const existing = await prisma.learningMaterial.findUnique({ where: { id } });
+      const existing = await prisma.learningMaterial.findUnique({
+        where: { id },
+        include: {
+          grade: { select: { nameEn: true, nameTa: true } },
+          subject: { select: { nameEn: true, nameTa: true } },
+          unit: { select: { titleEn: true, titleTa: true } },
+          module: { select: { titleEn: true, titleTa: true } },
+          topic: { select: { titleEn: true, titleTa: true } },
+        },
+      });
       if (!existing || !existing.isActive) {
         throw new AppError(404, 'NOT_FOUND', 'Learning material not found');
       }
@@ -545,11 +814,13 @@ router.patch(
       }
 
       const wasPublished = existing.isPublished;
+      const alreadyHadPublishedAt = Boolean(existing.publishedAt);
       const updated = await prisma.learningMaterial.update({
         where: { id },
         data: {
           isPublished,
           ...(isPublished && !existing.publishedAt ? { publishedAt: new Date() } : {}),
+          ...(isPublished ? { publishedByUserId: req.user!.id } : {}),
         },
         include: { files: true },
       });
@@ -563,15 +834,7 @@ router.patch(
       });
 
       if (isPublished && !wasPublished) {
-        await notifySubjectStudents(existing.gradeId, existing.subjectId, {
-          type: NotificationType.MATERIAL,
-          titleEn: 'New Learning Material Published',
-          titleTa: 'புதிய கற்றல் உள்ளடக்கம் வெளியிடப்பட்டது',
-          bodyEn: existing.titleEn,
-          bodyTa: existing.titleTa,
-          referenceType: 'LearningMaterial',
-          referenceId: existing.id,
-        });
+        await notifyMaterialPublishedOnce(existing, req.user!.fullName, { alreadyHadPublishedAt });
       }
 
       sendSuccess(res, updated);
@@ -581,29 +844,132 @@ router.patch(
   },
 );
 
+async function archiveMaterialHandler(req: Request, res: Response, next: NextFunction) {
+  try {
+    const id = String(req.params.id);
+    const existing = await prisma.learningMaterial.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Material not found');
+    if (req.user!.role === UserRole.TEACHER) {
+      if (existing.createdByUserId !== req.user!.id) {
+        throw new AppError(403, 'FORBIDDEN', 'Teachers can only archive their own materials');
+      }
+      await assertTeacherAssigned(req.user!, existing.gradeId, existing.subjectId);
+    }
+    const updated = await prisma.learningMaterial.update({
+      where: { id },
+      data: { isActive: false, isPublished: false, archivedAt: new Date() },
+    });
+    await recordAuditLog({
+      actorUserId: req.user!.id,
+      action: 'CONTENT_ARCHIVED',
+      entityType: 'LearningMaterial',
+      entityId: id,
+      ipAddress: req.ip,
+    });
+    sendSuccess(res, { archived: true, material: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.patch('/:id/archive', authorizeRoles(UserRole.ADMIN, UserRole.TEACHER), archiveMaterialHandler);
+router.post('/:id/archive', authorizeRoles(UserRole.ADMIN, UserRole.TEACHER), archiveMaterialHandler);
+
 router.post(
-  '/:id/archive',
-  authorizeRoles(UserRole.ADMIN, UserRole.TEACHER),
+  '/:id/view',
+  authorizeRoles(UserRole.STUDENT),
+  validateBody(recordViewSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = String(req.params.id);
-      const existing = await prisma.learningMaterial.findUnique({ where: { id } });
-      if (!existing) throw new AppError(404, 'NOT_FOUND', 'Material not found');
-      if (req.user!.role === UserRole.TEACHER) {
-        await assertTeacherAssigned(req.user!, existing.gradeId, existing.subjectId);
+      const { markCompleted } = req.body as z.infer<typeof recordViewSchema>;
+      const mat = await prisma.learningMaterial.findUnique({ where: { id } });
+      if (
+        !mat ||
+        !mat.isActive ||
+        mat.isPublished === false ||
+        mat.approvalStatus !== ApprovalStatus.APPROVED
+      ) {
+        throw new AppError(404, 'NOT_FOUND', 'Learning material not available');
       }
-      const updated = await prisma.learningMaterial.update({
-        where: { id },
-        data: { isActive: false, isPublished: false, archivedAt: new Date() },
+      if (mat.gradeId !== req.user!.studentGradeId) {
+        throw new AppError(403, 'FORBIDDEN', 'Material is not available for your grade');
+      }
+      await assertStudentRegisteredForSubject(req.user!, mat.gradeId, mat.subjectId);
+
+      const now = new Date();
+      const view = await prisma.learningMaterialView.upsert({
+        where: {
+          studentId_materialId: {
+            studentId: req.user!.studentId!,
+            materialId: id,
+          },
+        },
+        create: {
+          studentId: req.user!.studentId!,
+          materialId: id,
+          firstViewedAt: now,
+          lastViewedAt: now,
+          viewCount: 1,
+          completedAt: markCompleted ? now : null,
+        },
+        update: {
+          lastViewedAt: now,
+          viewCount: { increment: 1 },
+          ...(markCompleted ? { completedAt: now } : {}),
+        },
       });
-      await recordAuditLog({
-        actorUserId: req.user!.id,
-        action: 'MATERIAL_ARCHIVED',
-        entityType: 'LearningMaterial',
-        entityId: id,
-        ipAddress: req.ip,
+
+      sendSuccess(res, view);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/:id/images',
+  authorizeRoles(UserRole.ADMIN, UserRole.TEACHER),
+  imageUpload.single('image'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id);
+      const material = await prisma.learningMaterial.findUnique({ where: { id } });
+      if (!material || !material.isActive) {
+        throw new AppError(404, 'NOT_FOUND', 'Learning material not found');
+      }
+      if (req.user!.role === UserRole.TEACHER) {
+        if (material.createdByUserId !== req.user!.id) {
+          throw new AppError(403, 'FORBIDDEN', 'Teachers can only upload images to their own materials');
+        }
+        await assertTeacherAssigned(req.user!, material.gradeId, material.subjectId);
+      }
+      if (!req.file) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Image file is required');
+      }
+
+      const uploaded = await uploadAcademicImageToCloudinary(
+        req.file.buffer,
+        'lessons/resources',
+        material.id,
+        { declaredMime: req.file.mimetype, maxMb: 10 },
+      );
+
+      const fileRecord = await prisma.materialFile.create({
+        data: {
+          materialId: id,
+          fileType: MaterialFileType.IMAGE,
+          titleEn: req.body?.titleEn || req.body?.title || req.file.originalname,
+          titleTa: req.body?.titleTa || req.body?.title || req.file.originalname,
+          originalName: req.file.originalname,
+          mimeType: req.file.mimetype,
+          sizeBytes: req.file.size,
+          sizeBytesBig: BigInt(req.file.size),
+          externalUrl: uploaded.secureUrl,
+        },
       });
-      sendSuccess(res, { archived: true, material: updated });
+
+      sendSuccess(res, { file: fileRecord, cloudinary: uploaded }, 201);
     } catch (err) {
       next(err);
     }
@@ -629,12 +995,18 @@ router.delete(
   },
 );
 
-const attachFileSchema = z.object({
-  storedObjectId: z.string().min(1),
-  titleEn: z.string().trim().min(1).max(180).optional(),
-  titleTa: z.string().trim().min(1).max(220).optional(),
-  durationSeconds: z.number().int().positive().optional(),
-});
+const attachFileSchema = z
+  .object({
+    storedObjectId: z.string().min(1).optional(),
+    objectId: z.string().min(1).optional(),
+    titleEn: z.string().trim().min(1).max(180).optional(),
+    titleTa: z.string().trim().min(1).max(220).optional(),
+    durationSeconds: z.number().int().positive().optional(),
+  })
+  .refine((data) => Boolean(data.storedObjectId || data.objectId), {
+    message: 'storedObjectId is required',
+    path: ['storedObjectId'],
+  });
 
 router.post(
   '/:id/files/attach',
@@ -644,11 +1016,12 @@ router.post(
     try {
       const id = String(req.params.id);
       const data = req.body as z.infer<typeof attachFileSchema>;
+      const resolvedObjectId = data.storedObjectId ?? data.objectId!;
       const material = await prisma.learningMaterial.findUnique({ where: { id } });
       if (!material) throw new AppError(404, 'NOT_FOUND', 'Material not found');
       await assertTeacherAssigned(req.user!, material.gradeId, material.subjectId);
 
-      const obj = await prisma.storedObject.findUnique({ where: { id: data.storedObjectId } });
+      const obj = await prisma.storedObject.findUnique({ where: { id: resolvedObjectId } });
       if (!obj || obj.isDeleted || obj.scope !== StorageScope.MATERIAL) {
         throw new AppError(404, 'NOT_FOUND', 'Uploaded material object not found');
       }
@@ -775,19 +1148,49 @@ router.get('/:id/files/:fileId/download', async (req: Request, res: Response, ne
     } else if (req.user!.role === UserRole.TEACHER) {
       await assertTeacherAssigned(req.user!, file.material.gradeId, file.material.subjectId);
     }
-    if (!file.storageKey && !file.storedObject) {
-      throw new AppError(400, 'VALIDATION_ERROR', 'This record is an external link rather than a stored file');
-    }
-
     const baseUrl = `${req.protocol}://${req.get('host')}`;
     const disposition = req.query.disposition === 'inline' ? 'inline' : 'attachment';
     const wantJson = req.query.mode === 'json';
 
+    if (!file.storageKey && !file.storedObject) {
+      if (file.externalUrl) {
+        if (wantJson) {
+          return sendSuccess(res, {
+            fileId: file.id,
+            url: file.externalUrl,
+            downloadUrl: file.externalUrl,
+            expiresInSeconds: env.B2_SIGNED_URL_TTL_SECONDS,
+            fileName: file.originalName || file.titleEn || `material-${file.id}`,
+            mimeType: file.mimeType || 'application/octet-stream',
+            sizeBytes: file.sizeBytesBig ?? file.sizeBytes,
+          });
+        }
+        return res.redirect(302, file.externalUrl);
+      }
+      throw new AppError(400, 'VALIDATION_ERROR', 'This record is an external link rather than a stored file');
+    }
+
     if (file.storedObject) {
+      if (file.storedObject.driver === 'cloudinary' && file.externalUrl) {
+        if (wantJson) {
+          return sendSuccess(res, {
+            fileId: file.id,
+            url: file.externalUrl,
+            downloadUrl: file.externalUrl,
+            expiresInSeconds: env.B2_SIGNED_URL_TTL_SECONDS,
+            fileName: file.originalName || file.storedObject.originalName,
+            mimeType: file.mimeType || file.storedObject.mimeType,
+            sizeBytes: file.sizeBytesBig ?? file.storedObject.sizeBytes,
+          });
+        }
+        return res.redirect(302, file.externalUrl);
+      }
+
       const signed = await getAuthorizedDownloadUrl(baseUrl, file.storedObject, disposition);
       if (wantJson) {
         return sendSuccess(res, {
           fileId: file.id,
+          url: signed.url,
           downloadUrl: signed.url,
           expiresInSeconds: signed.expiresInSeconds,
           fileName: file.originalName || file.storedObject.originalName,
@@ -795,11 +1198,38 @@ router.get('/:id/files/:fileId/download', async (req: Request, res: Response, ne
           sizeBytes: file.sizeBytesBig ?? file.storedObject.sizeBytes,
         });
       }
-      if (file.storedObject.driver === 'r2' || file.storedObject.driver === 's3') {
+      if (
+        file.storedObject.driver === 'b2' ||
+        file.storedObject.driver === 'r2' ||
+        file.storedObject.driver === 's3'
+      ) {
         return res.redirect(302, signed.url);
       }
       const fullPath = resolveSafeFilePath(file.storedObject.storageKey);
+      if (!fs.existsSync(fullPath)) {
+        throw new AppError(404, 'NOT_FOUND', 'The requested file is unavailable in storage');
+      }
       return res.download(fullPath, file.originalName || file.storedObject.originalName);
+    }
+
+    if (isB2DriverEnabled() && file.storageKey) {
+      const downloadUrl = await b2PresignDownloadUrl(file.storageKey, {
+        originalName: file.originalName || `material-${file.id}`,
+        mimeType: file.mimeType || 'application/octet-stream',
+        disposition,
+      });
+      if (wantJson) {
+        return sendSuccess(res, {
+          fileId: file.id,
+          url: downloadUrl,
+          downloadUrl,
+          expiresInSeconds: env.B2_SIGNED_URL_TTL_SECONDS,
+          fileName: file.originalName || `material-${file.id}`,
+          mimeType: file.mimeType || 'application/octet-stream',
+          sizeBytes: file.sizeBytesBig ?? file.sizeBytes,
+        });
+      }
+      return res.redirect(302, downloadUrl);
     }
 
     if (isR2DriverEnabled() && file.storageKey) {
@@ -811,6 +1241,7 @@ router.get('/:id/files/:fileId/download', async (req: Request, res: Response, ne
       if (wantJson) {
         return sendSuccess(res, {
           fileId: file.id,
+          url: downloadUrl,
           downloadUrl,
           expiresInSeconds: env.R2_SIGNED_URL_TTL_SECONDS,
           fileName: file.originalName || `material-${file.id}`,
@@ -836,6 +1267,7 @@ router.get('/:id/files/:fileId/download', async (req: Request, res: Response, ne
       );
       return sendSuccess(res, {
         fileId: file.id,
+        url: signed.url,
         downloadUrl: signed.url,
         expiresInSeconds: signed.expiresInSeconds,
         fileName: file.originalName || `material-${file.id}`,
@@ -845,6 +1277,9 @@ router.get('/:id/files/:fileId/download', async (req: Request, res: Response, ne
     }
 
     const fullPath = resolveSafeFilePath(file.storageKey!);
+    if (!fs.existsSync(fullPath)) {
+      throw new AppError(404, 'NOT_FOUND', 'The requested file is unavailable in storage');
+    }
     res.download(fullPath, file.originalName || `material-${file.id}`);
   } catch (err) {
     next(err);
@@ -910,12 +1345,25 @@ router.post(
       const contentId = String(req.params.contentId);
       const { decision, rejectionReason } = req.body as z.infer<typeof approvalDecisionSchema>;
 
-      const existing = await prisma.learningMaterial.findUnique({ where: { id: contentId } });
+      const existing = await prisma.learningMaterial.findUnique({
+        where: { id: contentId },
+        include: {
+          grade: { select: { nameEn: true, nameTa: true } },
+          subject: { select: { nameEn: true, nameTa: true } },
+          unit: { select: { titleEn: true, titleTa: true } },
+          module: { select: { titleEn: true, titleTa: true } },
+          topic: { select: { titleEn: true, titleTa: true } },
+          createdBy: { select: { fullName: true } },
+        },
+      });
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Learning material not found');
 
       if (decision === 'REJECT' && !rejectionReason) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Rejection reason is required when rejecting content');
       }
+
+      const alreadyHadPublishedAt = Boolean(existing.publishedAt);
+      const shouldPublishNow = decision === 'APPROVE' && existing.isPublished !== false;
 
       const updated = await prisma.learningMaterial.update({
         where: { id: contentId },
@@ -925,7 +1373,8 @@ router.post(
                 approvalStatus: ApprovalStatus.APPROVED,
                 approvedByUserId: req.user!.id,
                 approvedAt: new Date(),
-                publishedAt: new Date(),
+                publishedAt: existing.publishedAt ?? (shouldPublishNow ? new Date() : null),
+                ...(shouldPublishNow ? { publishedByUserId: req.user!.id } : {}),
                 rejectionReason: null,
               }
             : {
@@ -960,16 +1409,12 @@ router.post(
         referenceId: existing.id,
       });
 
-      if (decision === 'APPROVE') {
-        await notifySubjectStudents(existing.gradeId, existing.subjectId, {
-          type: NotificationType.MATERIAL,
-          titleEn: 'New Learning Material',
-          titleTa: 'புதிய கற்றல் உள்ளடக்கம்',
-          bodyEn: existing.titleEn,
-          bodyTa: existing.titleTa,
-          referenceType: 'LearningMaterial',
-          referenceId: existing.id,
-        });
+      if (decision === 'APPROVE' && shouldPublishNow) {
+        await notifyMaterialPublishedOnce(
+          existing,
+          existing.createdBy?.fullName || req.user!.fullName,
+          { alreadyHadPublishedAt },
+        );
       }
 
       sendSuccess(res, updated);

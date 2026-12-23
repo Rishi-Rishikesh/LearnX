@@ -14,9 +14,36 @@ enum UserRole {
 }
 
 enum UserAccountStatus {
+  PENDING_EMAIL_VERIFICATION
+  PENDING_ADMIN_APPROVAL
   ACTIVE
+  REJECTED
   INACTIVE
+  DEACTIVATED
   SUSPENDED
+  BLOCKED
+}
+
+enum RegistrationApplicationStatus {
+  PENDING_EMAIL_VERIFICATION
+  PENDING_ADMIN_APPROVAL
+  APPROVED
+  REJECTED
+  LOCKED_MAX_RESUBMISSIONS
+  BLOCKED
+}
+
+enum ProfileChangeRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ProfileChangeRequestType {
+  STUDENT_GRADE_CHANGE
+  STUDENT_SUBJECT_CHANGE
+  TEACHER_SUBJECT_CHANGE
+  TEACHER_GRADE_CHANGE
 }
 
 enum AppLanguage {
@@ -44,6 +71,15 @@ enum MaterialCategory {
   PRACTICAL
   MODEL_PAPER
   VIDEO_LESSON
+  LESSON
+  IMPORTANT_NOTES
+  OTHER
+}
+
+enum MaterialResourceFormat {
+  VIDEO
+  FILE
+  WRITTEN
 }
 
 enum ApprovalStatus {
@@ -353,6 +389,8 @@ enum NotificationType {
   ASSIGNMENT
   TIMETABLE
   APPROVAL
+  REGISTRATION
+  ACCOUNT_UPDATE
   GENERAL
 }
 
@@ -363,24 +401,29 @@ enum TicketStatus {
 }
 
 model User {
-  id                String      @id @default(cuid())
-  username          String      @unique @db.VarChar(60)
-  email             String?     @unique @db.VarChar(160)
-  passwordHash      String      @db.VarChar(255)
-  fullName          String      @db.VarChar(120)
-  phone                String?     @db.VarChar(30)
-  avatarKey            String?     @db.VarChar(255)
-  profileImageUrl      String?     @db.VarChar(512)
-  profileImagePublicId String?     @db.VarChar(255)
+  id                   String            @id @default(cuid())
+  username             String            @unique @db.VarChar(60)
+  email                String?           @unique @db.VarChar(160)
+  passwordHash         String            @db.VarChar(255)
+  firstName            String?           @db.VarChar(80)
+  lastName             String?           @db.VarChar(80)
+  fullName             String            @db.VarChar(120)
+  gender               String?           @db.VarChar(24)
+  cityTown             String?           @db.VarChar(100)
+  phone                String?           @db.VarChar(30)
+  avatarKey            String?           @db.VarChar(255)
+  profileImageUrl      String?           @db.VarChar(512)
+  profileImagePublicId String?           @db.VarChar(255)
   role                 UserRole
-  preferredLanguage AppLanguage @default(EN)
-  accountStatus     UserAccountStatus @default(ACTIVE)
-  isActive          Boolean     @default(true)
-  failedLoginCount  Int         @default(0)
-  lockedUntil       DateTime?
-  lastLoginAt       DateTime?
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
+  preferredLanguage    AppLanguage       @default(EN)
+  accountStatus        UserAccountStatus @default(ACTIVE)
+  isActive             Boolean           @default(true)
+  emailVerifiedAt      DateTime?
+  failedLoginCount     Int               @default(0)
+  lockedUntil          DateTime?
+  lastLoginAt          DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
 
   student             Student?
   teacher             Teacher?
@@ -389,6 +432,7 @@ model User {
   deviceTokens        DeviceToken[]
   createdMaterials    LearningMaterial[] @relation("MaterialCreator")
   approvedMaterials   LearningMaterial[] @relation("MaterialApprover")
+  publishedMaterials  LearningMaterial[] @relation("MaterialPublisher")
   markedAttendance    AttendanceRecord[] @relation("AttendanceMarker")
   overriddenAttendance AttendanceRecord[] @relation("AttendanceOverrider")
   announcements       Announcement[]
@@ -410,8 +454,20 @@ model User {
   assessmentApprovalLogs AssessmentApprovalLog[] @relation("ApprovalLogActor")
   createdLessons      Lesson[] @relation("LessonCreator")
   lessonRevisionLogs  LessonRevisionLog[] @relation("LessonRevisionActor")
+  registrationApplication RegistrationApplication? @relation("ApplicantUser")
+  reviewedRegistrations   RegistrationApplication[] @relation("RegistrationReviewer")
+  registrationEvents      RegistrationApplicationEvent[] @relation("RegistrationEventActor")
+  emailVerificationTokens EmailVerificationToken[]
+  blockedEmailsCreated    BlockedEmail[] @relation("EmailBlocker")
+  blockedEmailsUnblocked  BlockedEmail[] @relation("EmailUnblocker")
+  blockedEmailEvents      BlockedEmailEvent[] @relation("EmailBlockEventActor")
+  profileChangeRequests   ProfileChangeRequest[] @relation("ChangeRequestOwner")
+  reviewedChangeRequests  ProfileChangeRequest[] @relation("ChangeRequestReviewer")
+  targetedChangeLogs      AdminUserChangeLog[] @relation("ChangeLogTarget")
+  performedChangeLogs     AdminUserChangeLog[] @relation("ChangeLogAdmin")
 
   @@index([role, isActive])
+  @@index([accountStatus])
   @@map("users")
 }
 
@@ -545,17 +601,29 @@ model Topic {
 }
 
 model Student {
-  id              String    @id @default(cuid())
-  userId          String    @unique
-  admissionNumber String    @unique @db.VarChar(40)
-  gradeId         String
-  dateOfBirth     DateTime?
-  guardianName    String?   @db.VarChar(120)
-  guardianPhone   String?   @db.VarChar(30)
-  address         String?   @db.VarChar(255)
-  enrolledAt      DateTime  @default(now())
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  id                      String          @id @default(cuid())
+  userId                  String          @unique
+  admissionNumber         String          @unique @db.VarChar(40)
+  gradeId                 String
+  dateOfBirth             DateTime?
+  schoolName              String?         @db.VarChar(180)
+  learningLanguage        ContentLanguage @default(BOTH)
+  academicYearId          String?
+  batchName               String?         @db.VarChar(80)
+  guardianName            String?         @db.VarChar(120)
+  guardianRelationship    String?         @db.VarChar(40)
+  guardianPhone           String?         @db.VarChar(30)
+  guardianAltPhone        String?         @db.VarChar(30)
+  guardianEmail           String?         @db.VarChar(160)
+  emergencyContactName    String?         @db.VarChar(120)
+  emergencyContactPhone   String?         @db.VarChar(30)
+  guardianConsentAccepted Boolean         @default(false)
+  guardianConsentAt       DateTime?
+  siblingsJson            Json?
+  address                 String?         @db.VarChar(255)
+  enrolledAt              DateTime        @default(now())
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
 
   user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
   grade                 Grade                  @relation(fields: [gradeId], references: [id], onDelete: Restrict)
@@ -571,21 +639,34 @@ model Student {
   assignmentExtensions  AssignmentExtension[]
   lessonProgress        StudentLessonProgress[]
   lessonBookmarks       LessonBookmark[]
+  materialViews         LearningMaterialView[]
 
   @@index([gradeId])
   @@map("students")
 }
 
 model Teacher {
-  id             String   @id @default(cuid())
-  userId         String   @unique
-  employeeNumber String   @unique @db.VarChar(40)
-  qualification  String?  @db.VarChar(160)
-  bioEn          String?  @db.Text
-  bioTa          String?  @db.Text
-  joinedAt       DateTime @default(now())
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                         String    @id @default(cuid())
+  userId                     String    @unique
+  employeeNumber             String    @unique @db.VarChar(40)
+  dateOfBirth                DateTime?
+  address                    String?   @db.VarChar(255)
+  teacherType                String?   @db.VarChar(40)
+  schoolName                 String?   @db.VarChar(180)
+  schoolAddress              String?   @db.VarChar(255)
+  employmentStatus           String?   @db.VarChar(40)
+  educationLevelsJson        Json?
+  teachingExperience         String?   @db.VarChar(40)
+  qualification              String?   @db.VarChar(160)
+  educationalQualifications  String?   @db.Text
+  professionalQualifications String?   @db.Text
+  monthlySalaryScale         String?   @db.VarChar(120)
+  additionalInfo             String?   @db.Text
+  bioEn                      String?   @db.Text
+  bioTa                      String?   @db.Text
+  joinedAt                   DateTime  @default(now())
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
 
   user               User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
   teacherAssignments TeacherAssignment[]
@@ -627,43 +708,76 @@ model Administrator {
 }
 
 model LearningMaterial {
-  id               String           @id @default(cuid())
-  gradeId          String
-  subjectId        String
-  moduleId         String?
-  topicId          String?
-  createdByUserId  String
-  titleEn          String           @db.VarChar(200)
-  titleTa          String           @db.VarChar(260)
-  descriptionEn    String?          @db.Text
-  descriptionTa    String?          @db.Text
-  bodyEn           String?          @db.LongText
-  bodyTa           String?          @db.LongText
-  category         MaterialCategory
-  language         ContentLanguage  @default(BOTH)
-  approvalStatus   ApprovalStatus   @default(PENDING)
-  approvedByUserId String?
-  approvedAt       DateTime?
-  rejectionReason  String?          @db.Text
-  publishedAt      DateTime?
-  isPublished      Boolean          @default(true)
-  isActive         Boolean          @default(true)
-  archivedAt       DateTime?
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  id                 String                  @id @default(cuid())
+  gradeId            String
+  subjectId          String
+  moduleId           String?
+  topicId            String?
+  unitId             String?
+  chapterId          String?
+  lessonId           String?
+  createdByUserId    String
+  publishedByUserId  String?
+  titleEn            String                  @db.VarChar(200)
+  titleTa            String                  @db.VarChar(260)
+  descriptionEn      String?                 @db.Text
+  descriptionTa      String?                 @db.Text
+  bodyEn             String?                 @db.LongText
+  bodyTa             String?                 @db.LongText
+  category           MaterialCategory
+  customCategoryName String?                 @db.VarChar(100)
+  resourceFormat     MaterialResourceFormat?
+  marks              Decimal?                @db.Decimal(6, 2)
+  language           ContentLanguage         @default(BOTH)
+  approvalStatus     ApprovalStatus          @default(PENDING)
+  approvedByUserId   String?
+  approvedAt         DateTime?
+  rejectionReason    String?                 @db.Text
+  publishedAt        DateTime?
+  isPublished        Boolean                 @default(true)
+  isActive           Boolean                 @default(true)
+  archivedAt         DateTime?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
 
-  grade      Grade           @relation(fields: [gradeId], references: [id], onDelete: Restrict)
-  subject    Subject         @relation(fields: [subjectId], references: [id], onDelete: Restrict)
-  module     LearningModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
-  topic      Topic?          @relation(fields: [topicId], references: [id], onDelete: SetNull)
-  createdBy  User            @relation("MaterialCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
-  approvedBy User?           @relation("MaterialApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
-  files      MaterialFile[]
-  bookmarks  Bookmark[]
+  grade       Grade                  @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  subject     Subject                @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  module      LearningModule?        @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  topic       Topic?                 @relation(fields: [topicId], references: [id], onDelete: SetNull)
+  unit        SyllabusUnit?          @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  chapter     SyllabusChapter?       @relation(fields: [chapterId], references: [id], onDelete: SetNull)
+  lesson      Lesson?                @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  createdBy   User                   @relation("MaterialCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  approvedBy  User?                  @relation("MaterialApprover", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  publishedBy User?                  @relation("MaterialPublisher", fields: [publishedByUserId], references: [id], onDelete: SetNull)
+  files       MaterialFile[]
+  bookmarks   Bookmark[]
+  views       LearningMaterialView[]
 
   @@index([gradeId, subjectId, approvalStatus, category])
   @@index([createdByUserId])
+  @@index([unitId])
+  @@index([chapterId])
+  @@index([lessonId])
+  @@index([publishedByUserId])
   @@map("learning_materials")
+}
+
+model LearningMaterialView {
+  id            String    @id @default(cuid())
+  studentId     String
+  materialId    String
+  firstViewedAt DateTime  @default(now())
+  lastViewedAt  DateTime  @default(now())
+  viewCount     Int       @default(1)
+  completedAt   DateTime?
+
+  student  Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  material LearningMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, materialId])
+  @@index([materialId])
+  @@map("learning_material_views")
 }
 
 model MaterialFile {
@@ -1683,6 +1797,7 @@ model SyllabusUnit {
   syllabus        Syllabus             @relation(fields: [syllabusId], references: [id], onDelete: Restrict)
   chapters        SyllabusChapter[]
   lessons         Lesson[]
+  materials       LearningMaterial[]
   assignmentLinks AssignmentUnitLink[]
   examLinks       ExamUnitLink[]
 
@@ -1703,6 +1818,7 @@ model SyllabusChapter {
 
   unit            SyllabusUnit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
   lessons         Lesson[]
+  materials       LearningMaterial[]
   assignmentLinks AssignmentChapterLink[]
   examLinks       ExamChapterLink[]
 
@@ -1749,6 +1865,7 @@ model Lesson {
   sections        LessonSection[]
   resources       LessonResource[]
   revisionLogs    LessonRevisionLog[]
+  materials       LearningMaterial[]
   studentProgress StudentLessonProgress[]
   bookmarks       LessonBookmark[]
   assignmentLinks AssignmentLessonLink[]
@@ -1940,4 +2057,150 @@ model QuestionLessonLink {
   @@index([lessonId])
   @@index([topicId])
   @@map("question_lesson_links")
+}
+
+// =========================================================================
+// AUTHENTICATION, REGISTRATION & ADMIN USER MANAGEMENT MODELS (PHASE A1)
+// =========================================================================
+
+model RegistrationApplication {
+  id                  String                        @id @default(cuid())
+  userId              String                        @unique
+  role                UserRole
+  status              RegistrationApplicationStatus @default(PENDING_ADMIN_APPROVAL)
+  submittedEmail      String?                       @db.VarChar(160)
+  resubmissionCount   Int                           @default(0)
+  maxResubmissions    Int                           @default(3)
+  isLockedAfterMax    Boolean                       @default(false)
+  rejectionReason     String?                       @db.Text
+  fieldsToCorrectJson Json?
+  submittedAt         DateTime                      @default(now())
+  lastResubmittedAt   DateTime?
+  reviewedByAdminId   String?
+  reviewedAt          DateTime?
+  createdAt           DateTime                      @default(now())
+  updatedAt           DateTime                      @updatedAt
+
+  user            User                           @relation("ApplicantUser", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedByAdmin User?                          @relation("RegistrationReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  events          RegistrationApplicationEvent[]
+
+  @@index([status, role, submittedAt])
+  @@index([submittedEmail])
+  @@map("registration_applications")
+}
+
+model RegistrationApplicationEvent {
+  id                  String   @id @default(cuid())
+  applicationId       String
+  eventType           String   @db.VarChar(48)
+  actorUserId         String?
+  resubmissionNumber  Int      @default(0)
+  reason              String?  @db.Text
+  fieldsToCorrectJson Json?
+  snapshotJson        Json?
+  createdAt           DateTime @default(now())
+
+  application RegistrationApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actor       User?                   @relation("RegistrationEventActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([applicationId, createdAt])
+  @@map("registration_application_events")
+}
+
+model EmailVerificationToken {
+  id           String    @id @default(cuid())
+  userId       String
+  email        String    @db.VarChar(160)
+  otpHash      String    @db.VarChar(64)
+  expiresAt    DateTime
+  attemptCount Int       @default(0)
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedAt, expiresAt])
+  @@index([email])
+  @@map("email_verification_tokens")
+}
+
+model BlockedEmail {
+  id                 String    @id @default(cuid())
+  emailNormalized    String    @unique @db.VarChar(160)
+  isBlocked          Boolean   @default(true)
+  reason             String?   @db.Text
+  blockedByAdminId   String?
+  blockedAt          DateTime  @default(now())
+  unblockedByAdminId String?
+  unblockedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  blockedByAdmin   User?               @relation("EmailBlocker", fields: [blockedByAdminId], references: [id], onDelete: SetNull)
+  unblockedByAdmin User?               @relation("EmailUnblocker", fields: [unblockedByAdminId], references: [id], onDelete: SetNull)
+  events           BlockedEmailEvent[]
+
+  @@index([isBlocked, updatedAt])
+  @@map("blocked_emails")
+}
+
+model BlockedEmailEvent {
+  id             String   @id @default(cuid())
+  blockedEmailId String
+  action         String   @db.VarChar(24)
+  reason         String?  @db.Text
+  adminUserId    String?
+  createdAt      DateTime @default(now())
+
+  blockedEmail BlockedEmail @relation(fields: [blockedEmailId], references: [id], onDelete: Cascade)
+  admin        User?        @relation("EmailBlockEventActor", fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([blockedEmailId, createdAt])
+  @@map("blocked_email_events")
+}
+
+model ProfileChangeRequest {
+  id                  String                     @id @default(cuid())
+  userId              String
+  role                UserRole
+  requestType         ProfileChangeRequestType
+  currentValuesJson   Json?
+  requestedValuesJson Json
+  reason              String?                    @db.Text
+  status              ProfileChangeRequestStatus @default(PENDING)
+  reviewedByAdminId   String?
+  reviewComment       String?                    @db.Text
+  reviewedAt          DateTime?
+  createdAt           DateTime                   @default(now())
+  updatedAt           DateTime                   @updatedAt
+
+  user            User  @relation("ChangeRequestOwner", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedByAdmin User? @relation("ChangeRequestReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@map("profile_change_requests")
+}
+
+model AdminUserChangeLog {
+  id                    String   @id @default(cuid())
+  targetUserId          String
+  adminUserId           String?
+  actionType            String   @db.VarChar(64)
+  changedField          String   @db.VarChar(80)
+  previousValue         String?  @db.Text
+  newValue              String?  @db.Text
+  reason                String?  @db.Text
+  applicationId         String?  @db.VarChar(64)
+  changeRequestId       String?  @db.VarChar(64)
+  notificationDelivered Boolean  @default(false)
+  createdAt             DateTime @default(now())
+
+  targetUser User  @relation("ChangeLogTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+  adminUser  User? @relation("ChangeLogAdmin", fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([targetUserId, createdAt])
+  @@index([adminUserId, createdAt])
+  @@map("admin_user_change_logs")
 }
