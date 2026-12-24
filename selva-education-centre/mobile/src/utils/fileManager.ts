@@ -468,3 +468,53 @@ export async function downloadExamReport(
   await openLocalFile(res.uri, mimeType);
   return { uri: res.uri, mimeType };
 }
+
+export async function downloadUsersDirectoryPdf(
+  params: {
+    role?: 'STUDENT' | 'TEACHER';
+    studentId?: string;
+    teacherId?: string;
+    q?: string;
+    gradeId?: string;
+    subjectId?: string;
+    accountStatus?: string;
+    academicYearId?: string;
+    employmentStatus?: string;
+  },
+  onProgress?: (fraction: number) => void,
+): Promise<{ uri: string }> {
+  await ensureDir(FILES_DIR);
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v) qs.append(k, v);
+  });
+  const suffix = params.studentId
+    ? `student-${params.studentId}`
+    : params.teacherId
+      ? `teacher-${params.teacherId}`
+      : `directory-${(params.role || 'student').toLowerCase()}-${Date.now()}`;
+  const localPath = `${FILES_DIR}/selva-${suffix}.pdf`;
+  const { apiBaseUrl } = usePreferencesStore.getState();
+  const baseUrl = normalizeApiBaseUrl(apiBaseUrl);
+  const token = getInMemoryAccessToken();
+  const url = `${baseUrl}/users/export/pdf?${qs.toString()}`;
+
+  const resumable = FileSystem.createDownloadResumable(
+    url,
+    localPath,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    (progress) => {
+      if (onProgress && progress.totalBytesExpectedToWrite > 0) {
+        onProgress(progress.totalBytesWritten / progress.totalBytesExpectedToWrite);
+      }
+    },
+  );
+  const res = await resumable.downloadAsync();
+  if (!res || res.status >= 400) {
+    await FileSystem.deleteAsync(localPath, { idempotent: true }).catch(() => {});
+    throw new Error(`PDF export failed (${res?.status ?? 'no response'})`);
+  }
+  onProgress?.(1);
+  await saveOrShareLocalFile(res.uri, 'application/pdf');
+  return { uri: res.uri };
+}
