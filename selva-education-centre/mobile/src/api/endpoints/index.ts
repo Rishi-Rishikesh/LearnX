@@ -614,18 +614,37 @@ export const operationsApi = {
     apiClient.patch('/settings/institution', payload).then((r) => r.data.data),
   updateUserLanguage: (preferredLanguage: 'EN' | 'TA') =>
     apiClient.patch('/settings/preferences', { preferredLanguage }).then((r) => r.data.data),
-  listStudents: (params?: { gradeId?: string; q?: string }) =>
-    apiClient.get('/users/students', { params }).then((r) => r.data.data),
+  listStudents: (params?: {
+    gradeId?: string;
+    subjectId?: string;
+    accountStatus?: string;
+    academicYearId?: string;
+    q?: string;
+  }) => apiClient.get('/users/students', { params }).then((r) => r.data.data),
+  getStudentById: (id: string) => apiClient.get(`/users/students/${id}`).then((r) => r.data.data),
   createStudent: (payload: Record<string, unknown>) => apiClient.post('/users/students', payload).then((r) => r.data.data),
-  listTeachers: () => apiClient.get('/users/teachers').then((r) => r.data.data),
+  updateStudent: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/users/students/${id}`, payload).then((r) => r.data.data),
+  listTeachers: (params?: {
+    gradeId?: string;
+    subjectId?: string;
+    employmentStatus?: string;
+    accountStatus?: string;
+    q?: string;
+  }) => apiClient.get('/users/teachers', { params }).then((r) => r.data.data),
+  getTeacherById: (id: string) => apiClient.get(`/users/teachers/${id}`).then((r) => r.data.data),
   createTeacher: (payload: Record<string, unknown>) => apiClient.post('/users/teachers', payload).then((r) => r.data.data),
+  updateTeacher: (id: string, payload: Record<string, unknown>) =>
+    apiClient.patch(`/users/teachers/${id}`, payload).then((r) => r.data.data),
   assignTeacher: (teacherId: string, assignments: Array<{ gradeId: string; subjectId: string }>) =>
     apiClient.put(`/users/teachers/${teacherId}/assignments`, { assignments }).then((r) => r.data.data),
 };
 
 export const adminUsersApi = {
   listRegistrations: (params?: {
+    category?: 'ALL' | 'STUDENTS' | 'TEACHERS' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'BLOCKED';
     tab?: 'ALL' | 'STUDENTS' | 'TEACHERS' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'BLOCKED';
+    role?: 'STUDENT' | 'TEACHER';
     q?: string;
     gradeId?: string;
     subjectId?: string;
@@ -633,13 +652,30 @@ export const adminUsersApi = {
     toDate?: string;
     page?: number;
     limit?: number;
-  }) => apiClient.get('/users/registrations', { params }).then((r) => r.data.data),
+  }) => {
+    const query = params
+      ? {
+          ...params,
+          category: params.category ?? params.tab,
+        }
+      : undefined;
+    return apiClient.get('/users/registrations', { params: query }).then((r) => r.data.data);
+  },
   getRegistrationDetail: (applicationId: string) =>
     apiClient.get(`/users/registrations/${applicationId}`).then((r) => r.data.data),
-  approveRegistration: (applicationId: string, notes?: string) =>
-    apiClient.post(`/users/registrations/${applicationId}/approve`, { notes }).then((r) => r.data.data),
-  rejectRegistration: (applicationId: string, payload: { reason: string; fieldsToCorrect?: string[] }) =>
-    apiClient.post(`/users/registrations/${applicationId}/reject`, payload).then((r) => r.data.data),
+  approveRegistration: (applicationId: string, comment?: string) =>
+    apiClient.post(`/users/registrations/${applicationId}/approve`, { comment }).then((r) => r.data.data),
+  rejectRegistration: (
+    applicationId: string,
+    payload: { reason: string; fieldsToCorrect?: string[]; actionType?: 'REJECT' | 'REQUEST_CORRECTION' },
+  ) => apiClient.post(`/users/registrations/${applicationId}/reject`, payload).then((r) => r.data.data),
+  requestCorrection: (applicationId: string, payload: { reason: string; fieldsToCorrect?: string[] }) =>
+    apiClient
+      .post(`/users/registrations/${applicationId}/reject`, {
+        ...payload,
+        actionType: 'REQUEST_CORRECTION',
+      })
+      .then((r) => r.data.data),
   listBlockedEmails: (activeOnly?: boolean) =>
     apiClient
       .get('/users/email-blocks', { params: activeOnly != null ? { activeOnly } : undefined })

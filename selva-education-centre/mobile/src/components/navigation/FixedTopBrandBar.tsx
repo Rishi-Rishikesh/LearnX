@@ -1,10 +1,11 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeContext';
 import { useAuthStore } from '../../store/authStore';
 import { UserAvatar } from '../ui/UserAvatar';
+import { RoleNavigationDrawer } from './RoleNavigationDrawer';
 
 export const FixedHeaderContext = createContext<boolean>(false);
 
@@ -17,17 +18,20 @@ export const FixedTopBrandBar: React.FC<{
   subtitle?: string;
   unreadCount?: number;
   notificationRoute?: string;
+  activeRouteName?: string;
 }> = ({
   navigation,
   subtitle = 'Mathematics & Science',
   unreadCount = 0,
   notificationRoute = 'Notifications',
+  activeRouteName,
 }) => {
   const { palette } = useTheme();
   const user = useAuthStore((s) => s.user);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const openMenu = () => {
-    navigation?.navigate?.('Settings');
+    setDrawerOpen(true);
   };
 
   const openNotifications = () => {
@@ -157,6 +161,12 @@ export const FixedTopBrandBar: React.FC<{
           </Pressable>
         </View>
       </View>
+      <RoleNavigationDrawer
+        visible={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        navigation={navigation}
+        activeRouteName={activeRouteName}
+      />
     </SafeAreaView>
   );
 };
