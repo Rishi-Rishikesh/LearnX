@@ -29,14 +29,18 @@ export type RegistrationCategoryTab =
 
 export async function listRegistrationApplications(rawQuery: Record<string, unknown>) {
   const { page, limit, skip } = parsePagination(rawQuery);
-  const category =
-    typeof rawQuery.category === 'string'
-      ? (rawQuery.category.toUpperCase() as RegistrationCategoryTab)
-      : 'ALL';
+  const rawCategory =
+    typeof rawQuery.category === 'string' && rawQuery.category.trim()
+      ? rawQuery.category
+      : typeof rawQuery.tab === 'string' && rawQuery.tab.trim()
+        ? rawQuery.tab
+        : 'ALL';
+  const category = rawCategory.trim().toUpperCase() as RegistrationCategoryTab;
   const q = typeof rawQuery.q === 'string' ? rawQuery.q.trim() : undefined;
   const roleFilter =
-    typeof rawQuery.role === 'string' && (rawQuery.role === 'STUDENT' || rawQuery.role === 'TEACHER')
-      ? (rawQuery.role as UserRole)
+    typeof rawQuery.role === 'string' &&
+    (rawQuery.role.toUpperCase() === 'STUDENT' || rawQuery.role.toUpperCase() === 'TEACHER')
+      ? (rawQuery.role.toUpperCase() as UserRole)
       : undefined;
   const statusFilter =
     typeof rawQuery.status === 'string' && rawQuery.status.trim()
@@ -89,14 +93,20 @@ export async function listRegistrationApplications(rawQuery: Record<string, unkn
   }
 
   if (q) {
-    andClauses.push({
-      OR: [
-        { submittedEmail: { contains: q } },
-        { user: { fullName: { contains: q } } },
-        { user: { email: { contains: q } } },
-        { user: { username: { contains: q } } },
-      ],
-    });
+    const qOr: Prisma.RegistrationApplicationWhereInput[] = [
+      { submittedEmail: { contains: q } },
+      { user: { fullName: { contains: q } } },
+      { user: { email: { contains: q } } },
+      { user: { username: { contains: q } } },
+    ];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(q)) {
+      const dayStart = new Date(`${q}T00:00:00.000Z`);
+      const dayEnd = new Date(`${q}T23:59:59.999Z`);
+      if (!Number.isNaN(dayStart.getTime())) {
+        qOr.push({ submittedAt: { gte: dayStart, lte: dayEnd } });
+      }
+    }
+    andClauses.push({ OR: qOr });
   }
 
   if (gradeId) {
@@ -120,8 +130,9 @@ export async function listRegistrationApplications(rawQuery: Record<string, unkn
   const where: Prisma.RegistrationApplicationWhereInput =
     andClauses.length > 0 ? { AND: andClauses } : {};
 
-  const [items, total, pendingCount, approvedCount, rejectedCount, blockedCount] = await Promise.all([
-    prisma.registrationApplication.findMany({
+  const [items, total, allCount, pendingCount, approvedCount, rejectedCount, blockedAppCount, blockedCount] =
+    await Promise.all([
+      prisma.registrationApplication.findMany({
       where,
       skip,
       take: limit,
@@ -173,6 +184,7 @@ export async function listRegistrationApplications(rawQuery: Record<string, unkn
       },
     }),
     prisma.registrationApplication.count({ where }),
+    prisma.registrationApplication.count(),
     prisma.registrationApplication.count({
       where: {
         status: {
@@ -196,15 +208,20 @@ export async function listRegistrationApplications(rawQuery: Record<string, unkn
         },
       },
     }),
+    prisma.registrationApplication.count({
+      where: { status: RegistrationApplicationStatus.BLOCKED },
+    }),
     prisma.blockedEmail.count({ where: { isBlocked: true } }),
   ]);
 
   return {
     items,
     counts: {
+      all: allCount,
       pending: pendingCount,
       approved: approvedCount,
       rejected: rejectedCount,
+      blocked: blockedAppCount,
       blockedEmails: blockedCount,
     },
     meta: buildPaginationMeta(page, limit, total),
@@ -409,13 +426,14 @@ export async function approveRegistrationApplication(
 export async function rejectRegistrationApplication(
   applicationId: string,
   adminUser: { id: string; fullName: string },
-  input: { reason: string; fieldsToCorrect?: string[] },
+  input: { reason: string; fieldsToCorrect?: string[]; actionType?: 'REJECT' | 'REQUEST_CORRECTION' },
   ipAddress?: string,
 ) {
   const reason = input.reason.trim();
   if (reason.length < 3) {
-    throw new AppError(400, 'VALIDATION_ERROR', 'A clear rejection reason is required');
+    throw new AppError(400, 'VALIDATION_ERROR', 'A clear reason or correction note is required');
   }
+  const isCorrectionRequest = input.actionType === 'REQUEST_CORRECTION';
 
   const application = await prisma.registrationApplication.findUnique({
     where: { id: applicationId },
@@ -456,7 +474,11 @@ export async function rejectRegistrationApplication(
     await tx.registrationApplicationEvent.create({
       data: {
         applicationId: application.id,
-        eventType: reachedMax ? 'MAX_RESUBMISSIONS_REACHED' : 'REJECTED',
+        eventType: reachedMax
+          ? 'MAX_RESUBMISSIONS_REACHED'
+          : isCorrectionRequest
+            ? 'CORRECTION_REQUESTED'
+            : 'REJECTED',
         actorUserId: adminUser.id,
         resubmissionNumber: application.resubmissionCount,
         reason,
@@ -478,7 +500,7 @@ export async function rejectRegistrationApplication(
     targetUserId: application.userId,
     adminUserId: adminUser.id,
     adminName: adminUser.fullName,
-    actionType: 'REGISTRATION_REJECTED',
+    actionType: isCorrectionRequest ? 'REGISTRATION_CORRECTION_REQUESTED' : 'REGISTRATION_REJECTED',
     applicationId: application.id,
     reason,
     changes: [
@@ -492,12 +514,18 @@ export async function rejectRegistrationApplication(
     priority: NotificationPriority.HIGHEST,
     sendEmailTo: application.user.email,
     customNotification: {
-      titleEn: 'Registration Application Requires Revision',
-      titleTa: 'உங்கள் பதிவு விண்ணப்பத்தில் திருத்தம் தேவை',
+      titleEn: isCorrectionRequest
+        ? 'Correction Requested on Your Registration'
+        : 'Registration Application Rejected',
+      titleTa: isCorrectionRequest
+        ? 'உங்கள் பதிவு விண்ணப்பத்தில் திருத்தம் கோரப்பட்டுள்ளது'
+        : 'உங்கள் பதிவு விண்ணப்பம் நிராகரிக்கப்பட்டது',
       bodyEn: reachedMax
-        ? `Your registration was rejected on ${stamp} UTC.\nReason: ${reason}\nYou have reached the maximum of 3 resubmissions; please start a new registration.`
-        : `Your registration was reviewed on ${stamp} UTC.\nReason: ${reason}\nSign in to review, edit your details, and resubmit (${remaining} resubmission(s) remaining).`,
-      bodyTa: `உங்கள் பதிவு விண்ணப்பம் நிராகரிக்கப்பட்டது (${stamp} UTC).\nகாரணம்: ${reason}`,
+        ? `Your registration was reviewed on ${stamp} UTC.\nReason: ${reason}\nYou have reached the maximum of 3 resubmissions; Admin intervention or a new registration is required.`
+        : isCorrectionRequest
+          ? `An administrator requested corrections to your registration on ${stamp} UTC.\nComments: ${reason}\nSign in to update the requested fields and resubmit (${remaining} resubmission(s) remaining).`
+          : `Your registration was rejected on ${stamp} UTC.\nReason: ${reason}\nSign in to review, edit your details, and resubmit (${remaining} resubmission(s) remaining).`,
+      bodyTa: `உங்கள் பதிவு விண்ணப்பம் பரிசீலிக்கப்பட்டது (${stamp} UTC).\nகாரணம்: ${reason}`,
       referenceType: 'RegistrationApplication',
       referenceId: application.id,
     },
@@ -505,10 +533,10 @@ export async function rejectRegistrationApplication(
 
   await recordAuditLog({
     actorUserId: adminUser.id,
-    action: 'REGISTRATION_REJECTED',
+    action: isCorrectionRequest ? 'REGISTRATION_CORRECTION_REQUESTED' : 'REGISTRATION_REJECTED',
     entityType: 'RegistrationApplication',
     entityId: application.id,
-    details: { userId: application.userId, reason, reachedMax },
+    details: { userId: application.userId, reason, reachedMax, actionType: input.actionType ?? 'REJECT' },
     ipAddress,
   });
 
