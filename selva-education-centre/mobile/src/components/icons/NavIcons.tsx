@@ -305,7 +305,8 @@ export const ROUTE_ICON_MAP: Record<string, NavIconName> = {
   TeacherContent: 'content',
   TeacherGrading: 'grading',
   // Admin
-  AdminHome: 'dashboard',
+  AdminHome: 'home',
   AdminUsers: 'users',
   AdminApprovals: 'approvals',
+  AdminMore: 'dashboard',
 };

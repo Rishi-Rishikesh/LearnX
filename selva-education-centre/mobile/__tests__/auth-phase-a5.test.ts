@@ -66,14 +66,24 @@ describe('Phase A5 — Admin Registration Management, Profile Change Requests & 
       mockedClient.post.mockResolvedValue({ data: { data: { ok: true } } } as any);
       mockedClient.patch.mockResolvedValue({ data: { data: { status: 'SUSPENDED' } } } as any);
 
-      await adminUsersApi.listRegistrations({ tab: 'PENDING', q: 'kaviya' });
+      await adminUsersApi.listRegistrations({ category: 'PENDING', role: 'STUDENT', q: 'kaviya' });
       expect(mockedClient.get).toHaveBeenCalledWith('/users/registrations', {
-        params: { tab: 'PENDING', q: 'kaviya' },
+        params: { category: 'PENDING', role: 'STUDENT', q: 'kaviya' },
       });
 
       await adminUsersApi.approveRegistration('app-1', 'Verified');
       expect(mockedClient.post).toHaveBeenCalledWith('/users/registrations/app-1/approve', {
-        notes: 'Verified',
+        comment: 'Verified',
+      });
+
+      await adminUsersApi.requestCorrection('app-2', {
+        reason: 'Please fix school name',
+        fieldsToCorrect: ['schoolName'],
+      });
+      expect(mockedClient.post).toHaveBeenCalledWith('/users/registrations/app-2/reject', {
+        reason: 'Please fix school name',
+        fieldsToCorrect: ['schoolName'],
+        actionType: 'REQUEST_CORRECTION',
       });
 
       await adminUsersApi.rejectRegistration('app-2', {
