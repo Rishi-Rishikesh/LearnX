@@ -20,7 +20,7 @@ const DEFAULT_PREFS: PersistedPreferences = {
   animationIntensity: 'medium',
   reduceMotion: false,
   language: 'EN',
-  apiBaseUrl: 'http://10.0.2.2:4000/api/v1',
+  apiBaseUrl: 'http://192.168.1.1:4000/api/v1',
 };
 
 interface PreferencesState extends PersistedPreferences {

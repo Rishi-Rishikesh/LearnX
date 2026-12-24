@@ -64,11 +64,13 @@ import {
   AdminBroadcastScreen,
   AdminDashboardScreen,
   AdminFeesScreen,
+  AdminMoreScreen,
   AdminReportsScreen,
   AdminTimetableManageScreen,
   AdminUsersScreen,
 } from '../../features/admin/AdminScreens';
 import { AdminApplicationDetailScreen } from '../../features/admin/AdminApplicationDetailScreen';
+import { AdminUserProfileScreen } from '../../features/admin/AdminUserProfileScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -237,12 +239,13 @@ const StudentTabNavigator: React.FC = () => {
         tabBar={(props) => <SelvaTabBar {...props} />}
         screenOptions={{
           headerShown: true,
-          header: ({ navigation }) => (
+          header: ({ navigation, route }) => (
             <FixedTopBrandBar
               navigation={navigation}
               subtitle="Mathematics & Science"
               unreadCount={unread?.unreadCount ?? 0}
               notificationRoute="NotificationsTab"
+              activeRouteName={route.name}
             />
           ),
         }}
@@ -277,12 +280,13 @@ const TeacherTabNavigator: React.FC = () => {
         tabBar={(props) => <SelvaTabBar {...props} />}
         screenOptions={{
           headerShown: true,
-          header: ({ navigation }) => (
+          header: ({ navigation, route }) => (
             <FixedTopBrandBar
               navigation={navigation}
               subtitle="Mathematics & Science"
               unreadCount={unread?.unreadCount ?? 0}
               notificationRoute="Notifications"
+              activeRouteName={route.name}
             />
           ),
         }}
@@ -309,20 +313,21 @@ const AdminTabNavigator: React.FC = () => {
         tabBar={(props) => <SelvaTabBar {...props} />}
         screenOptions={{
           headerShown: true,
-          header: ({ navigation }) => (
+          header: ({ navigation, route }) => (
             <FixedTopBrandBar
               navigation={navigation}
-              subtitle="Administration"
+              subtitle="Academy Administration"
               unreadCount={unread?.unreadCount ?? 0}
               notificationRoute="Notifications"
+              activeRouteName={route.name}
             />
           ),
         }}
       >
-        <Tab.Screen name="AdminHome" component={AdminDashboardScreen} options={{ title: t('nav.dashboard') }} />
+        <Tab.Screen name="AdminHome" component={AdminDashboardScreen} options={{ title: 'Home' }} />
         <Tab.Screen name="AdminUsers" component={AdminUsersScreen} options={{ title: t('nav.users') }} />
         <Tab.Screen name="AdminApprovals" component={AdminApprovalsScreen} options={{ title: t('nav.approvals') }} />
-        <Tab.Screen name="SettingsTab" component={SettingsScreen} options={{ title: t('nav.settings') }} />
+        <Tab.Screen name="AdminMore" component={AdminMoreScreen} options={{ title: 'More' }} />
       </Tab.Navigator>
     </FixedHeaderContext.Provider>
   );
@@ -422,6 +427,11 @@ export const RootNavigator: React.FC = () => {
           name="AdminApplicationDetail"
           component={AdminApplicationDetailScreen as any}
           options={{ title: 'Application Review' }}
+        />
+        <Stack.Screen
+          name="AdminUserProfile"
+          component={AdminUserProfileScreen as any}
+          options={{ title: 'User Profile' }}
         />
       </Stack.Navigator>
     </NavigationContainer>
