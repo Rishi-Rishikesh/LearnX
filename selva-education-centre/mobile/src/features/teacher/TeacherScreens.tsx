@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Image, Pressable, RefreshControl, StyleSheet, Switch, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import * as ImagePicker from 'expo-image-picker';
@@ -12,10 +12,12 @@ import {
   AppCard,
   AppInput,
   BrandHeader,
+  FadeInSection,
   ManagementRow,
   ScreenContainer,
   StateNotice,
 } from '../../components/ui/Primitives';
+import { AppIcon, AppIconName } from '../../components/icons/NavIcons';
 import { SelectDropdown } from '../../components/ui/Pickers';
 import { CoverageSelector, type CoverageValue } from '../../components/assessment/CoverageSelector';
 import { AddLearningMaterialForm } from '../../components/content/AddLearningMaterialForm';
@@ -27,6 +29,8 @@ import { assessmentsApi, assignmentsApi, examsApi, operationsApi } from '../../a
 import { AssignmentWorkCategory, LearningMaterial } from '../../types/domain';
 import { downloadExamReport } from '../../utils/fileManager';
 
+const DAY_NAMES = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'] as const;
+
 export const TeacherDashboardScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { t } = useTranslation();
   const { palette } = useTheme();
@@ -34,48 +38,252 @@ export const TeacherDashboardScreen: React.FC<{ navigation: any }> = ({ navigati
   const lang = usePreferencesStore((s) => s.language);
   const assignments = user?.teacher?.teacherAssignments ?? [];
 
+  const { data: timetable, refetch: refetchTt, isRefetching } = useQuery({
+    queryKey: ['teacher-timetable-home'],
+    queryFn: () => operationsApi.getTimetable(),
+  });
+
+  const todayName = DAY_NAMES[new Date().getDay()];
+  const todayClasses = useMemo(() => {
+    const list: any[] = Array.isArray(timetable) ? timetable : [];
+    return list
+      .filter((e) => String(e.dayOfWeek || '').toUpperCase() === todayName && e.status !== 'CANCELLED')
+      .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+  }, [timetable, todayName]);
+
+  const uniqueGrades = useMemo(() => new Set(assignments.map((a) => a.grade.id)).size, [assignments]);
+  const uniqueSubjects = useMemo(() => new Set(assignments.map((a) => a.subject.id)).size, [assignments]);
+
+  const shortcuts: Array<{ title: string; subtitle: string; icon: AppIconName; route: string }> = [
+    { title: 'Learning Materials', subtitle: 'Upload & lessons', icon: 'content', route: 'TeacherContent' },
+    { title: 'Assignments', subtitle: 'Review & grade', icon: 'grading', route: 'TeacherGrading' },
+    { title: 'Examinations', subtitle: 'Build & publish', icon: 'exams', route: 'TeacherExamBuilder' },
+    { title: 'Attendance', subtitle: 'Daily class roll', icon: 'check-circle', route: 'TeacherAttendance' },
+  ];
+
   return (
-    <ScreenContainer>
-      <View style={{ marginBottom: spacing.xs }}>
-        <Text style={[typography.body, { color: palette.textSecondary }]}>Welcome,</Text>
-        <Text style={[typography.display, { color: palette.textPrimary }]}>{user?.fullName}</Text>
-      </View>
+    <ScreenContainer
+      refreshControl={
+        <RefreshControl
+          refreshing={isRefetching}
+          onRefresh={() => {
+            refetchTt();
+          }}
+          tintColor={palette.accent}
+        />
+      }
+    >
+      {/* Welcome Header with Crimson Accent Bar */}
+      <FadeInSection delay={0}>
+        <View style={teacherHomeStyles.welcomeRow}>
+          <View style={[teacherHomeStyles.accentBar, { backgroundColor: palette.accent }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={[teacherHomeStyles.greeting, { color: palette.textSecondary }]}>Welcome back,</Text>
+            <Text style={[teacherHomeStyles.name, { color: palette.textPrimary }]} numberOfLines={1}>
+              {user?.fullName || 'Teacher'} 👋
+            </Text>
+            <Text style={[teacherHomeStyles.meta, { color: palette.textMuted }]}>
+              {user?.teacher?.employeeNumber ? `ID: ${user.teacher.employeeNumber} · ` : ''}
+              Teaching Workspace
+            </Text>
+          </View>
+        </View>
+      </FadeInSection>
 
-      {/* 3x2 Teacher Action Tile Grid */}
-      <View style={styles.gridRow}>
-        <ActionGridTile label={t('student.timetable')} iconName="calendar" onPress={() => navigation.navigate('TeacherTimetable')} />
-        <ActionGridTile label={t('nav.content')} iconName="content" onPress={() => navigation.navigate('TeacherContent')} />
-        <ActionGridTile label={t('teacher.markAttendance')} iconName="check-circle" onPress={() => navigation.navigate('TeacherAttendance')} />
-        <ActionGridTile
-          label={t('teacher.createExam')}
-          iconName="exams"
-          onPress={() => navigation.navigate('TeacherExamBuilder')}
-          accent
-        />
-        <ActionGridTile label={t('nav.grading')} iconName="grading" onPress={() => navigation.navigate('TeacherGrading')} />
-        <ActionGridTile
-          label={t('teacher.classAnnouncement')}
-          iconName="megaphone"
-          onPress={() => navigation.navigate('TeacherAnnouncement')}
-        />
-      </View>
+      {/* Compact 3-Stat Row */}
+      <FadeInSection delay={50}>
+        <View style={teacherHomeStyles.kpiRow}>
+          {(
+            [
+              { label: 'Classes', value: uniqueGrades, icon: 'classes' as AppIconName },
+              { label: 'Subjects', value: uniqueSubjects, icon: 'learn' as AppIconName },
+              { label: 'Today', value: todayClasses.length, icon: 'calendar' as AppIconName },
+            ] as const
+          ).map((k) => (
+            <View
+              key={k.label}
+              style={[teacherHomeStyles.kpiCard, { backgroundColor: palette.surface, borderColor: palette.border }]}
+            >
+              <View style={[teacherHomeStyles.kpiIcon, { backgroundColor: palette.accentSoft }]}>
+                <AppIcon name={k.icon} size={17} color={palette.accentBright} strokeWidth={2} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[teacherHomeStyles.kpiVal, { color: palette.textPrimary }]}>{k.value}</Text>
+                <Text style={[teacherHomeStyles.kpiLbl, { color: palette.textSecondary }]}>{k.label}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      </FadeInSection>
 
-      <Text style={[typography.h2, { color: palette.textPrimary, marginTop: spacing.sm }]}>
-        {t('teacher.assignedClasses')}
-      </Text>
-      {assignments.length === 0 ? <StateNotice title={t('common.noData')} /> : null}
-      {assignments.map((a) => (
-        <ManagementRow
-          key={a.id}
-          iconText={a.subject.code.slice(0, 2).toUpperCase()}
-          label={`${pickLocalized(lang, a.grade.nameEn, a.grade.nameTa)} — ${pickLocalized(lang, a.subject.nameEn, a.subject.nameTa)}`}
-          subtitle="Tap to mark attendance or view schedule"
-          onPress={() => navigation.navigate('TeacherAttendance')}
-        />
-      ))}
+      {/* Today's Timetable Preview */}
+      <FadeInSection delay={100}>
+        <View style={teacherHomeStyles.sectionHeader}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={[teacherHomeStyles.sectionPip, { backgroundColor: palette.accent }]} />
+            <Text style={[typography.h2, { color: palette.textPrimary }]}>Today&apos;s Timetable</Text>
+          </View>
+          <Pressable onPress={() => navigation.navigate('TeacherTimetable')} hitSlop={8}>
+            <Text style={[teacherHomeStyles.linkText, { color: palette.accentBright }]}>Full Schedule ›</Text>
+          </Pressable>
+        </View>
+
+        {todayClasses.length === 0 ? (
+          <AppCard>
+            <Text style={[typography.body, { color: palette.textSecondary }]}>
+              No scheduled classes for today ({todayName.charAt(0) + todayName.slice(1).toLowerCase()}).
+            </Text>
+          </AppCard>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {todayClasses.slice(0, 3).map((entry: any) => (
+              <Pressable
+                key={entry.id}
+                onPress={() => navigation.navigate('TeacherTimetable')}
+                style={[
+                  teacherHomeStyles.ttRow,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <View style={[teacherHomeStyles.timeBadge, { backgroundColor: palette.accentSoft }]}>
+                  <Text style={[teacherHomeStyles.timeText, { color: palette.accentBright }]}>
+                    {entry.startTime}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[teacherHomeStyles.ttTitle, { color: palette.textPrimary }]} numberOfLines={1}>
+                    {pickLocalized(lang, entry.subject?.nameEn, entry.subject?.nameTa)}
+                  </Text>
+                  <Text style={[teacherHomeStyles.ttSub, { color: palette.textSecondary }]} numberOfLines={1}>
+                    {pickLocalized(lang, entry.grade?.nameEn, entry.grade?.nameTa)} · {entry.startTime} – {entry.endTime}
+                  </Text>
+                </View>
+                <AppIcon name="chevron-right" size={16} color={palette.textMuted} />
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </FadeInSection>
+
+      {/* 2x2 Teaching Shortcuts */}
+      <FadeInSection delay={140}>
+        <View style={[teacherHomeStyles.sectionHeader, { marginBottom: spacing.sm }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={[teacherHomeStyles.sectionPip, { backgroundColor: palette.accent }]} />
+            <Text style={[typography.h2, { color: palette.textPrimary }]}>Quick Actions</Text>
+          </View>
+        </View>
+        <View style={teacherHomeStyles.quickGrid}>
+          {shortcuts.map((sc) => (
+            <Pressable
+              key={sc.title}
+              onPress={() => navigation.navigate(sc.route)}
+              style={({ pressed }) => [
+                teacherHomeStyles.quickCard,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                  opacity: pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              <View style={[teacherHomeStyles.quickIcon, { backgroundColor: palette.accentSoft }]}>
+                <AppIcon name={sc.icon} size={19} color={palette.accentBright} strokeWidth={2} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[teacherHomeStyles.quickTitle, { color: palette.textPrimary }]} numberOfLines={1}>
+                  {sc.title}
+                </Text>
+                <Text style={[teacherHomeStyles.quickSub, { color: palette.textSecondary }]} numberOfLines={1}>
+                  {sc.subtitle}
+                </Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      </FadeInSection>
+
+      {/* Assigned Classes & Announcements */}
+      <FadeInSection delay={180}>
+        <View style={[teacherHomeStyles.sectionHeader, { marginBottom: spacing.xs }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={[teacherHomeStyles.sectionPip, { backgroundColor: palette.accent }]} />
+            <Text style={[typography.h2, { color: palette.textPrimary }]}>{t('teacher.assignedClasses')}</Text>
+          </View>
+          <Pressable onPress={() => navigation.navigate('TeacherAnnouncement')} hitSlop={8}>
+            <Text style={[teacherHomeStyles.linkText, { color: palette.accentBright }]}>Announce ›</Text>
+          </Pressable>
+        </View>
+        {assignments.length === 0 ? <StateNotice title={t('common.noData')} /> : null}
+        {assignments.map((a) => (
+          <ManagementRow
+            key={a.id}
+            iconText={a.subject.code.slice(0, 2).toUpperCase()}
+            label={`${pickLocalized(lang, a.grade.nameEn, a.grade.nameTa)} — ${pickLocalized(lang, a.subject.nameEn, a.subject.nameTa)}`}
+            subtitle="Tap to mark attendance or manage class"
+            onPress={() => navigation.navigate('TeacherAttendance')}
+          />
+        ))}
+      </FadeInSection>
     </ScreenContainer>
   );
 };
+
+const teacherHomeStyles = StyleSheet.create({
+  welcomeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 2 },
+  accentBar: { width: 3.5, height: 48, borderRadius: 2 },
+  greeting: { fontSize: 14, fontWeight: '500' },
+  name: { fontSize: 25, fontWeight: '800', letterSpacing: -0.4, marginTop: 1 },
+  meta: { fontSize: 12.5, marginTop: 2 },
+  kpiRow: { flexDirection: 'row', gap: 8 },
+  kpiCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+  },
+  kpiIcon: { width: 34, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  kpiVal: { fontSize: 18, fontWeight: '800', lineHeight: 22 },
+  kpiLbl: { fontSize: 11, fontWeight: '500' },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  sectionPip: { width: 3, height: 18, borderRadius: 2 },
+  linkText: { fontSize: 13, fontWeight: '700' },
+  ttRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+  },
+  timeBadge: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  timeText: { fontSize: 12, fontWeight: '700' },
+  ttTitle: { fontSize: 14.5, fontWeight: '700' },
+  ttSub: { fontSize: 12, marginTop: 2 },
+  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  quickCard: {
+    width: '48.4%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+  },
+  quickIcon: { width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  quickTitle: { fontSize: 14, fontWeight: '700' },
+  quickSub: { fontSize: 11.5, marginTop: 2 },
+});
 
 export const TeacherContentScreen: React.FC<{ navigation?: any }> = ({ navigation }) => {
   const { t } = useTranslation();

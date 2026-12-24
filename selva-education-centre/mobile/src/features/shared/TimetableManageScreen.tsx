@@ -68,7 +68,7 @@ export const TimetableManageScreen: React.FC = () => {
   });
   const { data: allTeachers } = useQuery({
     queryKey: ['admin-teachers'],
-    queryFn: operationsApi.listTeachers,
+    queryFn: () => operationsApi.listTeachers(),
     enabled: isAdmin,
   });
 
