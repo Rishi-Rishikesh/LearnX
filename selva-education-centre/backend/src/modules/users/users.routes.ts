@@ -25,6 +25,11 @@ import {
   recordAdminUserChangesAndNotify,
   revokeAllUserSessions,
 } from './userChangeAudit.service';
+import {
+  generateIndividualProfilePdf,
+  generateStudentDirectoryPdf,
+  generateTeacherDirectoryPdf,
+} from './userDirectoryPdf.service';
 
 const router = Router();
 router.use(authenticate);
@@ -186,8 +191,14 @@ router.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { page, limit, skip } = parsePagination(req.query as Record<string, unknown>);
-      const gradeId = typeof req.query.gradeId === 'string' ? req.query.gradeId : undefined;
-      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+      const gradeId = typeof req.query.gradeId === 'string' && req.query.gradeId ? req.query.gradeId : undefined;
+      const subjectId = typeof req.query.subjectId === 'string' && req.query.subjectId ? req.query.subjectId : undefined;
+      const academicYearId =
+        typeof req.query.academicYearId === 'string' && req.query.academicYearId ? req.query.academicYearId : undefined;
+      const accountStatusParam =
+        typeof req.query.accountStatus === 'string' && req.query.accountStatus
+          ? (req.query.accountStatus.toUpperCase() as UserAccountStatus)
+          : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
 
       let teacherPairs: Array<{ gradeId: string; subjectId: string }> = [];
@@ -224,6 +235,8 @@ router.get(
 
       const where: Prisma.StudentWhereInput = {
         ...(gradeId ? { gradeId } : allowedGradeIds ? { gradeId: { in: allowedGradeIds } } : {}),
+        ...(academicYearId ? { academicYearId } : {}),
+        ...(accountStatusParam ? { user: { accountStatus: accountStatusParam } } : {}),
         ...subjectFilter,
         ...(q
           ? {
@@ -231,6 +244,7 @@ router.get(
                 { admissionNumber: { contains: q } },
                 { user: { fullName: { contains: q } } },
                 { user: { username: { contains: q } } },
+                { user: { email: { contains: q } } },
               ],
             }
           : {}),
@@ -250,8 +264,12 @@ router.get(
                 email: true,
                 fullName: true,
                 phone: true,
+                profileImageUrl: true,
                 preferredLanguage: true,
                 isActive: true,
+                accountStatus: true,
+                lastLoginAt: true,
+                createdAt: true,
               },
             },
             grade: { select: { id: true, code: true, nameEn: true, nameTa: true } },
@@ -768,8 +786,46 @@ router.put(
 router.get('/teachers', authorizeRoles(UserRole.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { page, limit, skip } = parsePagination(req.query as Record<string, unknown>);
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const gradeId = typeof req.query.gradeId === 'string' && req.query.gradeId ? req.query.gradeId : undefined;
+    const subjectId = typeof req.query.subjectId === 'string' && req.query.subjectId ? req.query.subjectId : undefined;
+    const employmentStatus =
+      typeof req.query.employmentStatus === 'string' && req.query.employmentStatus
+        ? req.query.employmentStatus.trim().toUpperCase()
+        : undefined;
+    const accountStatusParam =
+      typeof req.query.accountStatus === 'string' && req.query.accountStatus
+        ? (req.query.accountStatus.toUpperCase() as UserAccountStatus)
+        : undefined;
+
+    const where: Prisma.TeacherWhereInput = {
+      ...(employmentStatus ? { employmentStatus } : {}),
+      ...(accountStatusParam ? { user: { accountStatus: accountStatusParam } } : {}),
+      ...(gradeId || subjectId
+        ? {
+            teacherAssignments: {
+              some: {
+                ...(gradeId ? { gradeId } : {}),
+                ...(subjectId ? { subjectId } : {}),
+              },
+            },
+          }
+        : {}),
+      ...(q
+        ? {
+            OR: [
+              { employeeNumber: { contains: q } },
+              { user: { fullName: { contains: q } } },
+              { user: { username: { contains: q } } },
+              { user: { email: { contains: q } } },
+            ],
+          }
+        : {}),
+    };
+
     const [items, total] = await Promise.all([
       prisma.teacher.findMany({
+        where,
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
@@ -781,8 +837,12 @@ router.get('/teachers', authorizeRoles(UserRole.ADMIN), async (req: Request, res
               email: true,
               fullName: true,
               phone: true,
+              profileImageUrl: true,
               preferredLanguage: true,
               isActive: true,
+              accountStatus: true,
+              lastLoginAt: true,
+              createdAt: true,
             },
           },
           teacherAssignments: {
@@ -790,9 +850,250 @@ router.get('/teachers', authorizeRoles(UserRole.ADMIN), async (req: Request, res
           },
         },
       }),
-      prisma.teacher.count(),
+      prisma.teacher.count({ where }),
     ]);
     sendSuccess(res, items, 200, buildPaginationMeta(page, limit, total));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/teachers/:id', authorizeRoles(UserRole.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    const teacher = await prisma.teacher.findUnique({
+      where: { id },
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            fullName: true,
+            phone: true,
+            gender: true,
+            cityTown: true,
+            profileImageUrl: true,
+            preferredLanguage: true,
+            isActive: true,
+            accountStatus: true,
+            emailVerifiedAt: true,
+            lastLoginAt: true,
+            createdAt: true,
+          },
+        },
+        teacherAssignments: {
+          include: { grade: true, subject: true },
+        },
+      },
+    });
+    if (!teacher) throw new AppError(404, 'NOT_FOUND', 'Teacher not found');
+    sendSuccess(res, teacher);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Directory & Individual Profile PDF Export (Admin Only — Never Includes Secrets) ---
+router.get('/export/pdf', authorizeRoles(UserRole.ADMIN), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const role = String(req.query.role || 'STUDENT').toUpperCase();
+    const studentId = typeof req.query.studentId === 'string' && req.query.studentId ? req.query.studentId : undefined;
+    const teacherId = typeof req.query.teacherId === 'string' && req.query.teacherId ? req.query.teacherId : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const gradeId = typeof req.query.gradeId === 'string' && req.query.gradeId ? req.query.gradeId : undefined;
+    const subjectId = typeof req.query.subjectId === 'string' && req.query.subjectId ? req.query.subjectId : undefined;
+    const academicYearId =
+      typeof req.query.academicYearId === 'string' && req.query.academicYearId ? req.query.academicYearId : undefined;
+    const employmentStatus =
+      typeof req.query.employmentStatus === 'string' && req.query.employmentStatus
+        ? req.query.employmentStatus.trim().toUpperCase()
+        : undefined;
+    const accountStatusParam =
+      typeof req.query.accountStatus === 'string' && req.query.accountStatus
+        ? (req.query.accountStatus.toUpperCase() as UserAccountStatus)
+        : undefined;
+
+    if (studentId) {
+      const s = await prisma.student.findUnique({
+        where: { id: studentId },
+        include: {
+          user: {
+            select: {
+              username: true,
+              email: true,
+              fullName: true,
+              phone: true,
+              accountStatus: true,
+              createdAt: true,
+            },
+          },
+          grade: { select: { nameEn: true } },
+          studentSubjects: { where: { isActive: true }, include: { subject: { select: { nameEn: true } } } },
+        },
+      });
+      if (!s) throw new AppError(404, 'NOT_FOUND', 'Student not found');
+      const pdf = await generateIndividualProfilePdf('STUDENT', {
+        fullName: s.user.fullName,
+        admissionNumber: s.admissionNumber,
+        username: s.user.username,
+        gradeName: s.grade?.nameEn ?? '—',
+        subjects: s.studentSubjects.map((x) => x.subject.nameEn),
+        accountStatus: s.user.accountStatus,
+        email: s.user.email,
+        phone: s.user.phone,
+        schoolName: s.schoolName,
+        dateOfBirth: s.dateOfBirth ? s.dateOfBirth.toISOString().slice(0, 10) : null,
+        address: s.address,
+        guardianName: s.guardianName,
+        guardianPhone: s.guardianPhone,
+        emergencyContactName: s.emergencyContactName,
+        emergencyContactPhone: s.emergencyContactPhone,
+        academicYear: s.academicYearId ?? null,
+        registeredAt: s.user.createdAt.toISOString().slice(0, 10),
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="student-${s.admissionNumber}.pdf"`);
+      return res.send(pdf);
+    }
+
+    if (teacherId) {
+      const t = await prisma.teacher.findUnique({
+        where: { id: teacherId },
+        include: {
+          user: {
+            select: {
+              username: true,
+              email: true,
+              fullName: true,
+              phone: true,
+              accountStatus: true,
+              createdAt: true,
+            },
+          },
+          teacherAssignments: { include: { grade: { select: { nameEn: true } }, subject: { select: { nameEn: true } } } },
+        },
+      });
+      if (!t) throw new AppError(404, 'NOT_FOUND', 'Teacher not found');
+      const pdf = await generateIndividualProfilePdf('TEACHER', {
+        fullName: t.user.fullName,
+        employeeNumber: t.employeeNumber,
+        username: t.user.username,
+        subjects: [...new Set(t.teacherAssignments.map((a) => a.subject.nameEn))],
+        grades: [...new Set(t.teacherAssignments.map((a) => a.grade.nameEn))],
+        accountStatus: t.user.accountStatus,
+        email: t.user.email,
+        phone: t.user.phone,
+        address: t.address,
+        teacherType: t.teacherType,
+        schoolName: t.schoolName,
+        employmentStatus: t.employmentStatus,
+        teachingExperience: t.teachingExperience,
+        qualification: t.qualification || t.educationalQualifications,
+        registeredAt: t.user.createdAt.toISOString().slice(0, 10),
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="teacher-${t.employeeNumber}.pdf"`);
+      return res.send(pdf);
+    }
+
+    const filterTags: string[] = [];
+    if (q) filterTags.push(`Search: "${q}"`);
+    if (accountStatusParam) filterTags.push(`Status: ${accountStatusParam}`);
+    if (employmentStatus) filterTags.push(`Employment: ${employmentStatus}`);
+
+    if (role === 'TEACHER') {
+      const where: Prisma.TeacherWhereInput = {
+        ...(employmentStatus ? { employmentStatus } : {}),
+        ...(accountStatusParam ? { user: { accountStatus: accountStatusParam } } : {}),
+        ...(gradeId || subjectId
+          ? {
+              teacherAssignments: {
+                some: {
+                  ...(gradeId ? { gradeId } : {}),
+                  ...(subjectId ? { subjectId } : {}),
+                },
+              },
+            }
+          : {}),
+        ...(q
+          ? {
+              OR: [
+                { employeeNumber: { contains: q } },
+                { user: { fullName: { contains: q } } },
+                { user: { username: { contains: q } } },
+                { user: { email: { contains: q } } },
+              ],
+            }
+          : {}),
+      };
+      const teachers = await prisma.teacher.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        include: {
+          user: { select: { username: true, fullName: true, accountStatus: true } },
+          teacherAssignments: { include: { grade: { select: { nameEn: true } }, subject: { select: { nameEn: true } } } },
+        },
+      });
+      const pdf = await generateTeacherDirectoryPdf(
+        teachers.map((t) => ({
+          fullName: t.user.fullName,
+          employeeNumber: t.employeeNumber,
+          username: t.user.username,
+          subjects: [...new Set(t.teacherAssignments.map((a) => a.subject.nameEn))],
+          grades: [...new Set(t.teacherAssignments.map((a) => a.grade.nameEn))],
+          accountStatus: t.user.accountStatus,
+        })),
+        filterTags.length ? `Filtered Teachers (${filterTags.join(', ')})` : 'All Teachers',
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="selva-teachers-directory.pdf"');
+      return res.send(pdf);
+    }
+
+    const where: Prisma.StudentWhereInput = {
+      ...(gradeId ? { gradeId } : {}),
+      ...(academicYearId ? { academicYearId } : {}),
+      ...(accountStatusParam ? { user: { accountStatus: accountStatusParam } } : {}),
+      ...(subjectId ? { studentSubjects: { some: { isActive: true, subjectId } } } : {}),
+      ...(q
+        ? {
+            OR: [
+              { admissionNumber: { contains: q } },
+              { user: { fullName: { contains: q } } },
+              { user: { username: { contains: q } } },
+              { user: { email: { contains: q } } },
+            ],
+          }
+        : {}),
+    };
+    const students = await prisma.student.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+      include: {
+        user: { select: { username: true, fullName: true, accountStatus: true } },
+        grade: { select: { nameEn: true } },
+        studentSubjects: { where: { isActive: true }, include: { subject: { select: { nameEn: true } } } },
+      },
+    });
+    const pdf = await generateStudentDirectoryPdf(
+      students.map((s) => ({
+        fullName: s.user.fullName,
+        admissionNumber: s.admissionNumber,
+        username: s.user.username,
+        gradeName: s.grade?.nameEn ?? '—',
+        subjects: s.studentSubjects.map((x) => x.subject.nameEn),
+        accountStatus: s.user.accountStatus,
+      })),
+      filterTags.length ? `Filtered Students (${filterTags.join(', ')})` : 'All Students',
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="selva-students-directory.pdf"');
+    return res.send(pdf);
   } catch (err) {
     next(err);
   }
@@ -1071,11 +1372,13 @@ router.put(
 
 const approveApplicationSchema = z.object({
   comment: z.string().trim().max(1000).optional(),
+  notes: z.string().trim().max(1000).optional(),
 });
 
 const rejectApplicationSchema = z.object({
   reason: z.string().trim().min(3, 'Rejection reason is required').max(1000),
   fieldsToCorrect: z.array(z.string().trim().min(1).max(80)).max(25).optional(),
+  actionType: z.enum(['REJECT', 'REQUEST_CORRECTION']).optional(),
 });
 
 const blockEmailSchema = z.object({
@@ -1129,11 +1432,11 @@ router.post(
   validateBody(approveApplicationSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { comment } = req.body as z.infer<typeof approveApplicationSchema>;
+      const { comment, notes } = req.body as z.infer<typeof approveApplicationSchema>;
       const approved = await approveRegistrationApplication(
         String(req.params.applicationId),
         { id: req.user!.id, fullName: req.user!.fullName },
-        comment,
+        comment ?? notes,
         req.ip,
       );
       sendSuccess(res, approved);

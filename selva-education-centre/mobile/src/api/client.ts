@@ -27,7 +27,7 @@ export const apiClient = axios.create({
 
 export function normalizeApiBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return 'http://10.0.2.2:4000/api/v1';
+  if (!trimmed) return 'http://192.168.1.1:4000/api/v1';
   return trimmed.endsWith('/api/v1') ? trimmed : `${trimmed}/api/v1`;
 }
 
